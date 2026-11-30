@@ -1,5 +1,5 @@
 -- Huntard: StingTimer.lua
--- The end of YOUR sting on YOUR CURRENT TARGET (Serpent, Viper or Scorpid
+-- The end of YOUR sting on YOUR CURRENT TARGET (Serpent or Scorpid
 -- Sting): its icon with a countdown for the last N seconds (the /huntard
 -- slider, default 3). Only the target: you can have stings ticking on many
 -- mobs, and the one that matters is the one you're looking at.
@@ -34,7 +34,7 @@ local T = H.StingTimer
 local KINDS = {
 	{ key = "serpent", name = "Serpent Sting",
 		ids = { 1978, 13549, 13550, 13551, 13552, 13553, 13554, 13555, 25295, 27016 } },
-	{ key = "viper", name = "Viper Sting", ids = { 3034, 14279, 14280, 27018 } },
+	-- No Viper Sting: its 8 s countdown is timed from your cast (ViperAlert.lua).
 	{ key = "scorpid", name = "Scorpid Sting", ids = { 3043, 14275, 14276, 14277, 27060 } },
 }
 local BY_NAME = {}
@@ -276,7 +276,7 @@ function T.StatusText()
 	end
 	local learned = 0
 	for _, list in pairs(H.db.stingIds or {}) do learned = learned + #list end
-	return string.format("watching your target for your Serpent, Viper and Scorpid Sting (%d of %d frames made%s), "
+	return string.format("watching your target for your Serpent and Scorpid Sting (%d of %d frames made%s), "
 		.. "warns for the last %ds, %d sting rank(s) learned from your casts",
 		built, #KINDS * 2, refused > 0 and (", " .. refused .. " refused") or "", window(), learned)
 end

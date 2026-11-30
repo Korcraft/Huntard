@@ -42,6 +42,9 @@
 local H = Huntard
 H.AspectAlert = H.AspectAlert or {}
 
+-- Off for now: any combat aspect counts, the preferred aspect is ignored (see GetStatus).
+local PREFERRED_ASPECT_IN_USE = false
+
 -- Aspects that do NOT clear the warning -- either because they're travel
 -- aspects (not combat-appropriate) or because we simply have no confirmed
 -- combat aspect yet. Anything in ALL_ASPECTS but not here is treated as a
@@ -429,7 +432,11 @@ function H.AspectAlert.GetStatus()
 		liveAspect = currentAspect
 	end
 
-	local preferred = H.db.aspectAlert.preferredAspect
+	-- The preferred aspect is switched off for now (the player's call,
+	-- 2026-11-30: any combat aspect is fine, e.g. Monkey on purpose). The
+	-- saved choice and its code stay; set PREFERRED_ASPECT_IN_USE = true to
+	-- bring the "wrong aspect" warning back.
+	local preferred = PREFERRED_ASPECT_IN_USE and H.db.aspectAlert.preferredAspect
 	if preferred then
 		if liveAspect == preferred then return nil end
 		if not liveAspect then return "none" end

@@ -123,6 +123,30 @@ local function scanPetActionBar()
 			end
 		end
 	end
+
+	-- The pet spellbook too: a pet can know more active abilities than fit on
+	-- its action bar (a trained Dash stayed "missing", 2026-11-30), and the
+	-- spellbook gives the rank directly ("Rank 2" as the subtext).
+	local function noteSpell(name, sub)
+		if type(name) ~= "string" or name == "" then return end
+		knownNames[name] = true
+		local okR, r = pcall(function() return type(sub) == "string" and sub:match("(%d+)") end)
+		r = okR and tonumber(r)
+		if r and (not knownRanks[name] or r > knownRanks[name]) then knownRanks[name] = r end
+	end
+	pcall(function()
+		local count
+		if C_SpellBook and C_SpellBook.HasPetSpells then count = C_SpellBook.HasPetSpells()
+		elseif _G.HasPetSpells then count = _G.HasPetSpells() end
+		if type(count) ~= "number" then return end
+		for i = 1, count do
+			if C_SpellBook and C_SpellBook.GetSpellBookItemName and Enum and Enum.SpellBookSpellBank then
+				noteSpell(C_SpellBook.GetSpellBookItemName(i, Enum.SpellBookSpellBank.Pet))
+			elseif _G.GetSpellBookItemName then
+				noteSpell(_G.GetSpellBookItemName(i, BOOKTYPE_PET or "pet"))
+			end
+		end
+	end)
 	return knownNames, knownRanks
 end
 
@@ -133,11 +157,13 @@ end
 local TRAINER_TEXT = "Your pet can learn a new rank of %s from the pet trainer (available since level %d)."
 local TAME_TEXT = "Your pet is missing %s (or has an outdated rank) -- this can only be learned by taming another beast that knows it, then teaching your pet."
 
+-- The answer is saved with the rank it was about, so a newer rank unlocking
+-- later asks again even after "Don't Remind Me".
 local function onAccept(self, data)
-	dbState()[data.key] = { lastShown = time(), dismissed = false }
+	dbState()[data.key] = { lastShown = time(), dismissed = false, rank = data.rank }
 end
 local function onCancel(self, data)
-	dbState()[data.key] = { lastShown = time(), dismissed = true }
+	dbState()[data.key] = { lastShown = time(), dismissed = true, rank = data.rank }
 end
 
 -- Each ability gets its OWN StaticPopupDialogs entry (registered lazily,
@@ -170,15 +196,39 @@ local function ensureDialogRegistered(familyName, ability)
 	return dialogName
 end
 
-local function showPopup(familyName, ability)
+local function showPopup(familyName, ability, rank)
 	local key = popupKey(familyName, ability.name)
 	local state = dbState()[key]
+	if state and state.rank and rank > state.rank then
+		state = nil -- answered for an older rank
+	end
 	if state and state.dismissed then return end
 	if state and state.lastShown and (time() - state.lastShown) < REMIND_INTERVAL then return end
 
 	local dialogName = ensureDialogRegistered(familyName, ability)
-	local unlockedAt = ability.levels[1]
-	StaticPopup_Show(dialogName, ability.name, unlockedAt, { key = key })
+	StaticPopup_Show(dialogName, ability.name .. " (Rank " .. rank .. ")", ability.levels[rank],
+		{ key = key, rank = rank })
+end
+
+-- The rank the pet should have but doesn't (missing, or a lower rank known),
+-- or nil if it's up to date / not unlocked yet.
+-- For tamed abilities the rank is also capped at the highest one a beast at
+-- or below YOUR level teaches (you can't tame higher), so it never asks for
+-- a rank you can't get yet (Claw 5 at pet level 33: lowest teacher is 34).
+local function obtainableRank(ability, rank)
+	if ability.method ~= METHOD_PET or not (H.PetBeasts and H.PetBeasts.HighestTameable) then return rank end
+	return H.PetBeasts.HighestTameable(ability.name, rank, UnitLevel("player")) or rank
+end
+
+local function rankNeeded(ability, petLevel, knownNames, knownRanks)
+	local unlockedRank = obtainableRank(ability, highestUnlockedRank(ability, petLevel))
+	if unlockedRank == 0 then return nil end
+	if not knownNames[ability.name] then return unlockedRank end
+	-- Only flag an outdated rank when a rank number was actually read --
+	-- otherwise it'd be a guess, which this addon avoids throughout.
+	local currentRank = knownRanks[ability.name]
+	if currentRank and currentRank < unlockedRank then return unlockedRank end
+	return nil
 end
 
 local lastCheckedLevel
@@ -194,26 +244,246 @@ local function checkPet()
 	local knownNames, knownRanks = scanPetActionBar()
 
 	for _, ability in ipairs(abilities) do
-		local unlockedRank = highestUnlockedRank(ability, petLevel)
-		if unlockedRank > 0 then
-			if not knownNames[ability.name] then
-				showPopup(family, ability)
-			else
-				local currentRank = knownRanks[ability.name]
-				-- Only flag an outdated rank when the tooltip scan actually
-				-- gave us a rank number to compare -- otherwise we'd be
-				-- guessing, which this addon avoids throughout.
-				if currentRank and currentRank < unlockedRank then
-					showPopup(family, ability)
-				end
-			end
-		end
+		local rank = rankNeeded(ability, petLevel, knownNames, knownRanks)
+		if rank then showPopup(family, ability, rank) end
 	end
 end
 
 -- /huntard pettest -- runs the same check Init() only normally runs on a
 -- real pet level-up, so the popup(s) can be seen immediately without
 -- waiting for your pet to actually level.
+-- ---------------------------------------------------------------------------
+-- The reminder list (/huntard petlist, or the button in Huntard's settings):
+-- what the pet you have out is missing right now (rebuilt each time it opens),
+-- with your answer to each reminder and an Undo.
+--   "Don't Remind Me" -> never again
+--   "Remind Me"       -> snoozed for 24 hours
+-- Undo forgets the answer, so the reminder can show again next check.
+-- ---------------------------------------------------------------------------
+
+local listFrame
+
+-- Checks your current pet first: a reminder it no longer needs (you've
+-- trained it since) is dropped, and each one it still needs gets the rank
+-- that's available now.
+local function syncWithPet()
+	local family = UnitCreatureFamily("pet")
+	local petLevel = UnitLevel("pet")
+	local abilities = family and FAMILY_ABILITIES[family]
+	if not (abilities and petLevel and petLevel > 0) then return end
+	local knownNames, knownRanks = scanPetActionBar()
+	local state = dbState()
+	for _, ability in ipairs(abilities) do
+		local key = popupKey(family, ability.name)
+		if state[key] then
+			local rank = rankNeeded(ability, petLevel, knownNames, knownRanks)
+			if rank then
+				-- `rank` (what the answer was about) is kept, so a newer rank
+				-- still asks again; `current` is only for the list's display.
+				state[key].rank = state[key].rank or rank
+				state[key].current = rank
+			else
+				state[key] = nil
+			end
+		end
+	end
+end
+
+local function abilityLevel(family, abilityName, rank)
+	for _, ability in ipairs(FAMILY_ABILITIES[family] or {}) do
+		if ability.name == abilityName then return ability.levels[rank] end
+	end
+end
+
+-- Built fresh from the pet you have out (the player's rule, 2026-11-30):
+-- what it's missing right now, at the rank you can get, each with your
+-- answer to its reminder if you gave one. Other pets' saved answers are
+-- kept but not shown. Returns rows, plus a heading (or the reason there's
+-- no list).
+local function reminderRows()
+	local family = UnitCreatureFamily("pet")
+	local petLevel = UnitLevel("pet")
+	if not family or not petLevel or petLevel <= 0 then
+		return {}, "No pet out: summon the pet you want to check."
+	end
+	local abilities = FAMILY_ABILITIES[family]
+	local petName = UnitName("pet") or "Your pet"
+	local heading = petName .. " (" .. family .. ", level " .. petLevel .. ")"
+	if not abilities then
+		return {}, heading .. ": Huntard has no ability list for this family yet."
+	end
+	syncWithPet()
+	local knownNames, knownRanks = scanPetActionBar()
+	local rows = {}
+	for _, ability in ipairs(abilities) do
+		local rank = rankNeeded(ability, petLevel, knownNames, knownRanks)
+		if rank then
+			local key = popupKey(family, ability.name)
+			local state = dbState()[key]
+			local status
+			if not state or (state.rank and rank > state.rank) then
+				status = "|cff80ff80will remind you|r"
+				state = nil
+			elseif state.dismissed then
+				status = "|cffff6060never remind|r"
+			elseif state.lastShown and time() - state.lastShown < REMIND_INTERVAL then
+				status = "snoozed until " .. date("%a %H:%M", state.lastShown + REMIND_INTERVAL)
+			else
+				status = "|cff80ff80snooze over (shows again)|r"
+			end
+			local level = ability.levels[rank]
+			rows[#rows + 1] = {
+				key = key, answered = state ~= nil,
+				text = ability.name .. " Rank " .. rank .. (level and (" (pet level " .. level .. ")") or "") .. " -- " .. status,
+				family = family, ability = ability.name, rank = rank,
+			}
+		end
+	end
+	if #rows == 0 then heading = heading .. ": has everything it can learn right now." end
+	return rows, heading
+end
+
+local refreshList
+
+local function abilityMethod(family, abilityName)
+	for _, ability in ipairs(FAMILY_ABILITIES[family] or {}) do
+		if ability.name == abilityName then return ability.method end
+	end
+end
+
+-- The Info button's tooltip: where to learn that rank. Trainer abilities say
+-- so; tamed ones list the closest beasts that teach it (PetBeasts.lua, from
+-- Petopia Forever), closest and tameable first.
+local function showWhereToLearn(owner, row)
+	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+	local title = row.ability .. (row.rank and (" Rank " .. row.rank) or "")
+	GameTooltip:AddLine(title, 1, 1, 1)
+	if abilityMethod(row.family, row.ability) == METHOD_TRAINER then
+		GameTooltip:AddLine("Learn it from any pet trainer.", nil, nil, nil, true)
+	elseif not row.rank then
+		GameTooltip:AddLine("Rank unknown: summon this pet and reopen the list.", nil, nil, nil, true)
+	else
+		-- (Called on its own line: "H.PetBeasts and Closest(...)" would keep
+		-- only the first return value and lose `total`.)
+		local beasts, total
+		if H.PetBeasts then beasts, total = H.PetBeasts.Closest(row.ability, row.rank, 4) end
+		total = total or 0
+		if not beasts or #beasts == 0 then
+			GameTooltip:AddLine("No beast listed for this rank.", nil, nil, nil, true)
+		else
+			GameTooltip:AddLine("Tame one of these, learn it, then teach your pet (Beast Training):", nil, nil, nil, true)
+			for _, b in ipairs(beasts) do
+				local levels = b.min == b.max and tostring(b.min) or (b.min .. "-" .. b.max)
+				local line = b.name .. " (" .. levels .. ") - " .. b.zone
+				if b.note then
+					GameTooltip:AddLine(line .. " |cffff6060(" .. b.note .. ")|r", 1, 0.82, 0)
+				else
+					GameTooltip:AddLine(line, 1, 0.82, 0)
+				end
+			end
+			if total > #beasts then
+				GameTooltip:AddLine((total - #beasts) .. " more beasts teach this rank.", 0.6, 0.6, 0.6)
+			end
+			GameTooltip:AddLine("Closest first. Source: Petopia Forever.", 0.6, 0.6, 0.6)
+		end
+	end
+	GameTooltip:Show()
+end
+
+local function undo(key)
+	dbState()[key] = nil
+	refreshList()
+	H.PetAbilities.ForceCheck()
+end
+
+refreshList = function()
+	if not listFrame then return end
+	local rows, heading = reminderRows()
+	listFrame.rowsShown = rows
+	listFrame.heading:SetText(heading)
+	local ROW_H, TOP = 26, 66
+	for i, row in ipairs(rows) do
+		local r = listFrame.rows[i]
+		if not r then
+			r = CreateFrame("Frame", nil, listFrame)
+			r:SetSize(608, ROW_H)
+			r.text = r:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+			r.text:SetPoint("LEFT", 0, 0)
+			r.text:SetWidth(470)
+			r.text:SetJustifyH("LEFT")
+			r.button = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
+			r.button:SetSize(70, 22)
+			r.button:SetPoint("RIGHT", 0, 0)
+			r.button:SetText("Undo")
+			r.info = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
+			r.info:SetSize(56, 22)
+			r.info:SetPoint("RIGHT", r.button, "LEFT", -6, 0)
+			r.info:SetText("Info")
+			r.info:SetScript("OnLeave", function() GameTooltip:Hide() end)
+			listFrame.rows[i] = r
+		end
+		r:ClearAllPoints()
+		r:SetPoint("TOPLEFT", listFrame, "TOPLEFT", 16, -TOP - (i - 1) * ROW_H)
+		r.text:SetText(row.text)
+		r.button:SetScript("OnClick", function() undo(row.key) end)
+		r.button:SetEnabled(row.answered)
+		r.info:SetScript("OnEnter", function(self) showWhereToLearn(self, row) end)
+		r:Show()
+	end
+	for i = #rows + 1, #listFrame.rows do listFrame.rows[i]:Hide() end
+
+	local anyAnswered = false
+	for _, row in ipairs(rows) do if row.answered then anyAnswered = true end end
+	listFrame.undoAll:SetEnabled(anyAnswered)
+	local height = TOP + #rows * ROW_H + 50
+	listFrame:SetSize(640, height)
+end
+
+function H.PetAbilities.ShowReminderList()
+	if not listFrame then
+		listFrame = CreateFrame("Frame", "HuntardPetReminderList", UIParent)
+		listFrame:SetFrameStrata("DIALOG")
+		listFrame:SetToplevel(true)
+		listFrame:EnableMouse(true)
+		listFrame:SetMovable(true)
+		listFrame:RegisterForDrag("LeftButton")
+		listFrame:SetScript("OnDragStart", listFrame.StartMoving)
+		listFrame:SetScript("OnDragStop", listFrame.StopMovingOrSizing)
+		listFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 100)
+		local bg = listFrame:CreateTexture(nil, "BACKGROUND")
+		bg:SetAllPoints()
+		bg:SetColorTexture(0.05, 0.05, 0.05, 0.95)
+		local title = listFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+		title:SetPoint("TOP", 0, -12)
+		title:SetText("Huntard: pet ability reminders")
+		listFrame.heading = listFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		listFrame.heading:SetPoint("TOPLEFT", 16, -40)
+		listFrame.heading:SetWidth(608)
+		listFrame.heading:SetJustifyH("LEFT")
+		listFrame.rows = {}
+		listFrame.undoAll = CreateFrame("Button", nil, listFrame, "UIPanelButtonTemplate")
+		listFrame.undoAll:SetSize(100, 22)
+		listFrame.undoAll:SetPoint("BOTTOMLEFT", 16, 12)
+		listFrame.undoAll:SetText("Undo All")
+		listFrame.undoAll:SetScript("OnClick", function()
+			-- Only the rows shown (the pet you have out); other pets' answers stay.
+			local state = dbState()
+			for _, row in ipairs(listFrame.rowsShown or {}) do state[row.key] = nil end
+			refreshList()
+			H.PetAbilities.ForceCheck()
+		end)
+		local close = CreateFrame("Button", nil, listFrame, "UIPanelButtonTemplate")
+		close:SetSize(80, 22)
+		close:SetPoint("BOTTOMRIGHT", -16, 12)
+		close:SetText("Close")
+		close:SetScript("OnClick", function() listFrame:Hide() end)
+		table.insert(UISpecialFrames, "HuntardPetReminderList") -- Esc closes it
+		listFrame:SetScript("OnShow", refreshList)
+	end
+	listFrame:Show()
+	refreshList()
+end
+
 function H.PetAbilities.ForceCheck()
 	checkPet()
 end

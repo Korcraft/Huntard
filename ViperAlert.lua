@@ -1,15 +1,33 @@
 -- Huntard: ViperAlert.lua
--- A pure mana warning for Viper Sting (WoW Forever has no Aspect of the
--- Viper). The icon turns on at/below the low threshold and stays on until
--- mana reaches the high threshold. It shares a cluster slot with the Serpent
--- Sting countdown, which takes over for its final seconds (see AlertIcon.lua).
+-- Viper Sting drains the target's mana and gives it to you. It is the one
+-- sting with a cooldown (15 s) and its debuff is short (8 s), so it has its
+-- own alerts:
 --
--- Stays silent until you know Viper Sting, re-checking so that learning it
--- needs no reload.
+--   1. CAST IT: the plain Viper Sting icon, while ALL of these hold:
+--        - your mana is at or below the threshold (the /huntard slider)
+--        - your target is an enemy that uses mana (it would be wasted otherwise)
+--        - Viper Sting is off cooldown, and not already ticking on the target
+--      Shows and hides the moment your mana crosses the threshold.
+--   2. ON THE TARGET: the icon with an 8-second countdown from your cast,
+--      while you target the mob you stung. Timed from the cast, so a miss
+--      or immune counts down too: Huntard can't tell a hit from a miss on
+--      this client (sting log, 28 Nov 2026: nothing about the debuff
+--      reaches Lua). Switch target and it goes; switch back and it returns.
+--   3. COOLDOWN: the icon with "CD" on it counting the last 3 seconds of
+--      the cooldown, whoever you're targeting.
 --
--- Mana may be a secret value on this client (untested, hence /huntard
--- manadebug), so every read is checked first. An unreadable read changes
--- nothing and can never take down the Serpent Sting countdown in this slot.
+-- 2 and 3 are ordinary cluster alerts (GetStatus). 1 can't be: your current
+-- mana is SECRET in combat (/huntard manadebug, 28 Nov 2026; max mana is
+-- readable), so Lua can never ask "is it below the threshold?". It works like
+-- the Mend Pet icon (PetHealth.lua): mana is handed straight to a hidden
+-- StatusBar whose range is [alert, alert + 1], and the icon sits in the bar's
+-- UNFILLED part, so the game reveals it at the alert number or less. Lua
+-- never knows whether it's showing, so it sits in the row's next free spot,
+-- like the game-drawn countdowns (AlertCluster -> PlaceAt).
+--
+-- The cooldown is NOT read from the game either (spell cooldowns are secret
+-- in combat, /huntard traptest 26 Nov 2026): it runs from your cast
+-- (UNIT_SPELLCAST_SUCCEEDED), which fires for a miss too.
 
 local H = Huntard
 H.ViperAlert = H.ViperAlert or {}
@@ -17,12 +35,23 @@ H.ViperAlert = H.ViperAlert or {}
 local VIPER_STING_NAME = "Viper Sting"
 local VIPER_STING_SPELL_ID = 3034 -- rank 1
 local VIPER_STING_FALLBACK_ICON = "Interface\\Icons\\Ability_Hunter_AimedShot"
-local MIN_THRESHOLD, MAX_THRESHOLD = 0, 100
+local COOLDOWN = 15 -- seconds, all ranks (per the player, on Forever)
+local DURATION = 8 -- the debuff (per the player)
+local CD_WARN = 3 -- the cooldown alert's last seconds
+local SIZE = 48
+local TEST_SECONDS = 30
+local MIN_THRESHOLD, MAX_THRESHOLD = 1, 99
+local POWER_MANA = (Enum and Enum.PowerType and Enum.PowerType.Mana) or 0
 
 local viperIcon
 local viperKnown = false
-local manaWarningOn = false -- on at the low threshold, off at the high one
-local POWER_MANA = (Enum and Enum.PowerType and Enum.PowerType.Mana) or 0
+local lastCast -- GetTime() of your last Viper Sting cast
+local testUntil -- /huntard vipertest: show the cast-it icon whatever else holds
+local castFrame, castGate, gateMana -- the cast-it icon and its gate
+
+local function isSecret(value)
+	return _G.issecretvalue and _G.issecretvalue(value) or false
+end
 
 local function getSpellInfoCompat(identifier)
 	if _G.GetSpellInfo then
@@ -49,7 +78,8 @@ local function isSpellKnownCompat(spellId)
 	return false
 end
 
--- Checks rank 1 and whichever rank the name resolves to.
+-- Checks rank 1 and whichever rank the name resolves to. Re-checked until
+-- known, so learning it needs no reload.
 local function knowsViperSting()
 	if viperKnown then return true end
 	local _, _, icon, fourth, _, _, seventh = getSpellInfoCompat(VIPER_STING_NAME)
@@ -59,53 +89,150 @@ local function knowsViperSting()
 	return viperKnown
 end
 
-local function isSecret(value)
-	return _G.issecretvalue and _G.issecretvalue(value)
+local function icon()
+	return viperIcon or VIPER_STING_FALLBACK_ICON
 end
 
--- Returns mana as 0-100, or nil if it can't be read right now.
-local function readManaPercent()
-	local okMax, maxMana = pcall(UnitPowerMax, "player", POWER_MANA)
-	if not okMax or isSecret(maxMana) or type(maxMana) ~= "number" or maxMana <= 0 then return nil end
-	local okMana, mana = pcall(UnitPower, "player", POWER_MANA)
-	if not okMana or isSecret(mana) or type(mana) ~= "number" then return nil end
-	return (mana / maxMana) * 100
+-- Seconds of cooldown left, or nil when Viper Sting is ready.
+local function cooldownLeft()
+	if not lastCast then return nil end
+	local left = COOLDOWN - (GetTime() - lastCast)
+	if left <= 0 then
+		lastCast = nil
+		return nil
+	end
+	return left
 end
 
--- Returns ("low", icon) while the mana warning is on, otherwise nil.
--- If mana becomes unreadable, the warning keeps its last state.
+-- Seconds left of your Viper Sting on the current target (by cast timing), or nil.
+local function onTarget()
+	local sting, remaining = H.SerpentSting.GetTargetSting()
+	if sting == VIPER_STING_NAME then return math.min(remaining, DURATION) end
+	return nil
+end
+
+-- True when the target is an enemy that uses mana. UnitPowerType("target")
+-- is readable in combat (sting log, 28 Nov 2026); unreadable = no.
+local function targetUsesMana()
+	if not H.Range.HasFightableTarget() then return false end
+	local ok, powerType = pcall(UnitPowerType, "target")
+	return ok and not isSecret(powerType) and powerType == POWER_MANA
+end
+
+-- The mana number the cast-it icon shows at, or nil if max mana is unreadable.
+local function alertMana()
+	local ok, maxMana = pcall(UnitPowerMax, "player", POWER_MANA)
+	if not ok or isSecret(maxMana) or type(maxMana) ~= "number" or maxMana <= 0 then return nil end
+	return math.floor(maxMana * H.db.viperAlert.lowThreshold / 100)
+end
+
+-- ---------------------------------------------------------------------------
+-- Alerts 2 and 3: ordinary cluster statuses (AlertIcon -> AlertCluster)
+-- ---------------------------------------------------------------------------
+
 function H.ViperAlert.GetStatus()
 	if not knowsViperSting() then return nil end
-
-	local pct = readManaPercent()
-	if pct then
-		if pct <= H.db.viperAlert.lowThreshold then
-			manaWarningOn = true
-		elseif pct >= H.db.viperAlert.highThreshold then
-			manaWarningOn = false
-		end
+	local left = onTarget()
+	if left then
+		return { texture = icon(), countdown = left, cooldownWindow = DURATION }
 	end
-
-	if manaWarningOn then
-		return "low", viperIcon or VIPER_STING_FALLBACK_ICON
+	left = cooldownLeft()
+	if left and left <= CD_WARN then
+		return { texture = icon(), countdown = left, cooldownWindow = CD_WARN, label = "CD" }
 	end
 	return nil
 end
 
+-- ---------------------------------------------------------------------------
+-- Alert 1: the cast-it icon, revealed by the game through the mana gate
+-- ---------------------------------------------------------------------------
+
+-- Whether the cast-it icon is in play (its mana condition still to come).
+local function armed()
+	if testUntil then
+		if GetTime() < testUntil then return true end
+		testUntil = nil
+	end
+	return knowsViperSting() and not cooldownLeft() and not onTarget() and targetUsesMana()
+end
+
+function H.ViperAlert.IsArmed()
+	return castFrame ~= nil and armed()
+end
+
+-- Called by AlertCluster every layout: x is this icon's spot in the row.
+function H.ViperAlert.PlaceAt(anchor, x)
+	if not castFrame then return end
+	local alert = armed() and alertMana()
+	if not alert then
+		castFrame:Hide()
+		return
+	end
+	local size = SIZE * H.db.alertCluster.scale
+	castFrame:SetSize(size, size)
+	castFrame:ClearAllPoints()
+	castFrame:SetPoint("CENTER", anchor, "CENTER", x, 0)
+	castFrame.icon:SetTexture(icon())
+	if alert ~= gateMana then
+		gateMana = alert
+		castGate:SetMinMaxValues(alert, alert + 1)
+	end
+	-- May be a secret value: only passed through to the widget, never read.
+	local ok, mana = pcall(UnitPower, "player", POWER_MANA)
+	castGate:SetValue(ok and mana or (alert + 1))
+	castFrame:Show()
+end
+
+local function initCastIcon()
+	castFrame = CreateFrame("Frame", "HuntardViperStingAlert", UIParent)
+	castFrame:SetSize(SIZE, SIZE)
+	castFrame:SetFrameStrata("MEDIUM")
+	castFrame:SetFrameLevel(20)
+
+	castGate = CreateFrame("StatusBar", nil, castFrame)
+	castGate:SetAllPoints()
+	castGate:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+	castGate:SetStatusBarColor(0, 0, 0, 0)
+	castGate:SetMinMaxValues(0, 1)
+	castGate:SetValue(1)
+
+	-- The unfilled part of the bar: the whole icon at the alert number or
+	-- less, nothing above it.
+	local reveal = CreateFrame("Frame", nil, castGate)
+	reveal:SetClipsChildren(true)
+	reveal:SetPoint("TOPLEFT", castGate:GetStatusBarTexture(), "TOPRIGHT")
+	reveal:SetPoint("BOTTOMRIGHT", castGate, "BOTTOMRIGHT")
+
+	local content = CreateFrame("Frame", nil, reveal)
+	content:SetAllPoints(castFrame)
+	local tex = content:CreateTexture(nil, "ARTWORK")
+	tex:SetAllPoints()
+	castFrame.icon = tex
+	tex:SetTexture(icon())
+
+	castFrame:Hide()
+end
+
+-- ---------------------------------------------------------------------------
+-- Settings and tests
+-- ---------------------------------------------------------------------------
+
 function H.ViperAlert.SetLowThreshold(pct)
-	pct = math.max(MIN_THRESHOLD, math.min(H.db.viperAlert.highThreshold - 1, math.floor(pct)))
+	pct = math.max(MIN_THRESHOLD, math.min(MAX_THRESHOLD, math.floor(pct)))
 	H.db.viperAlert.lowThreshold = pct
 	return pct
 end
 
-function H.ViperAlert.SetHighThreshold(pct)
-	pct = math.max(H.db.viperAlert.lowThreshold + 1, math.min(MAX_THRESHOLD, math.floor(pct)))
-	H.db.viperAlert.highThreshold = pct
-	return pct
+-- /huntard vipertest: for TEST_SECONDS, the cast-it icon ignores everything
+-- but your mana, so the gate can be checked before you know Viper Sting.
+function H.ViperAlert.Test()
+	testUntil = GetTime() + TEST_SECONDS
+	local alert = alertMana()
+	print("|cff33ff99Huntard|r Viper Sting icon test for " .. TEST_SECONDS .. " s: it shows while your mana is at or below "
+		.. H.db.viperAlert.lowThreshold .. "%" .. (alert and (" (" .. alert .. " mana)") or "") .. ", target or not.")
 end
 
--- /huntard manadebug -- run once out of combat and once mid-fight. Works
--- before Viper Sting is learned, since it only reports whether mana is readable.
+-- /huntard manadebug: whether mana is readable right now, and the alert's state.
 function H.ViperAlert.DebugMana()
 	local function describe(ok, value)
 		if not ok then return "error" end
@@ -114,15 +241,40 @@ function H.ViperAlert.DebugMana()
 	end
 	local okMax, maxMana = pcall(UnitPowerMax, "player", POWER_MANA)
 	local okMana, mana = pcall(UnitPower, "player", POWER_MANA)
-	local pct = readManaPercent()
-	print("|cff33ff99Huntard|r mana check -- in combat: " .. tostring(UnitAffectingCombat("player") and true or false)
-		.. ", in instance: " .. tostring(IsInInstance() and true or false))
-	print("  current mana: " .. describe(okMana, mana) .. "  max mana: " .. describe(okMax, maxMana))
-	print("  result: " .. (pct and string.format("READABLE (%d%%)", pct) or "NOT READABLE"))
-	print("  Viper Sting known: " .. tostring(knowsViperSting()) .. "  warning on: " .. tostring(manaWarningOn))
+	local okType, powerType = pcall(UnitPowerType, "target")
+	local left = cooldownLeft()
+	local lines = {
+		"in combat: " .. tostring(UnitAffectingCombat("player") and true or false)
+			.. ", in instance: " .. tostring(IsInInstance() and true or false),
+		"current mana: " .. describe(okMana, mana) .. "  max mana: " .. describe(okMax, maxMana),
+		"cast-it icon at or below: " .. tostring(H.db.viperAlert.lowThreshold) .. "% = "
+			.. tostring(alertMana() or "?") .. " mana (the game decides; Lua can't read current mana in combat)",
+		"target power type: " .. (UnitExists("target") and describe(okType, powerType) or "no target")
+			.. " (0 = mana)  uses mana: " .. tostring(targetUsesMana()),
+		"Viper Sting known: " .. tostring(knowsViperSting()) .. "  cast-it icon in play: " .. tostring(armed()),
+		"on target: " .. (onTarget() and string.format("%.1f s left", onTarget()) or "no")
+			.. "  cooldown: " .. (left and string.format("%.1f s left", left) or "ready"),
+	}
+	H.ShowCopyableText("Huntard mana check", table.concat(lines, "\n"))
 end
 
 function H.ViperAlert.Init()
-	local _, _, icon = getSpellInfoCompat(VIPER_STING_SPELL_ID)
-	viperIcon = icon
+	local _, _, spellIcon = getSpellInfoCompat(VIPER_STING_SPELL_ID)
+	viperIcon = spellIcon
+	initCastIcon()
+
+	local ev = CreateFrame("Frame")
+	pcall(ev.RegisterUnitEvent, ev, "UNIT_SPELLCAST_SUCCEEDED", "player")
+	ev:SetScript("OnEvent", function(_, _, _, _, spellId)
+		if isSecret(spellId) then return end
+		local name
+		if C_Spell and C_Spell.GetSpellName then
+			local ok, n = pcall(C_Spell.GetSpellName, spellId)
+			if ok and not isSecret(n) then name = n end
+		elseif _G.GetSpellInfo then
+			local ok, n = pcall(_G.GetSpellInfo, spellId)
+			if ok and not isSecret(n) then name = n end
+		end
+		if name == VIPER_STING_NAME then lastCast = GetTime() end
+	end)
 end

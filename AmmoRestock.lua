@@ -14,6 +14,8 @@
 --    outgrown), a window offers every ammo of the right kind you can use, plus
 --    Buy nothing.
 --  * Never spends below the gold floor.
+--  * Out of combat, an empty ammo slot gets loaded from your bags (see
+--    "Loading ammo" below), after buying or any other time.
 --
 -- Buying: BuyMerchantItem's amount is counted in single items on this client
 -- (confirmed in-game: asking for 1 bought a small amount, not a stack),
@@ -31,9 +33,12 @@ local PROJECTILE_CLASS = (Enum and Enum.ItemClass and Enum.ItemClass.Projectile)
 local QUIVER_CLASS = (Enum and Enum.ItemClass and Enum.ItemClass.Quiver) or 11
 local FAMILY_QUIVER, FAMILY_POUCH = 1, 2
 local DEFAULT_STACK = 200
-local START_DELAY = 0.3 -- ammo goes in the quiver/pouch, so it needn't wait for AutoVendor
+local START_DELAY = 0.3 -- earliest start; it then waits for selling to finish (QUIET_FOR)
 local BUY_DELAY = 0.25 -- how often to check whether the last purchase arrived
-local MAX_WAITS = 8 -- checks with nothing arriving before giving up (~2 seconds)
+local RESEND_AFTER = 1.5 -- seconds before a purchase that didn't arrive is sent again
+local MAX_TRIES = 3 -- sends per purchase before giving up
+local QUIET_FOR = 2.5 -- bags unchanged this long = AutoVendor (or you) done selling
+local QUIET_MAX = 20 -- start anyway after this many seconds
 local MAX_BUYS = 60
 
 -- Weapon subclass -> what it shoots.
@@ -48,6 +53,7 @@ local KIND_CONTAINER = { arrow = "quiver", bullet = "ammo pouch" }
 local KIND_PLURAL = { arrow = "arrows", bullet = "bullets" }
 
 local session = 0 -- bumped on every vendor open/close; stale timers stop
+local lastBagChange = 0 -- GetTime() of the last BAG_UPDATE (selling in progress?)
 
 local function isSecret(v)
 	return _G.issecretvalue and _G.issecretvalue(v) or false
@@ -253,6 +259,74 @@ end
 -- Buying
 -- ---------------------------------------------------------------------------
 
+-- ---------------------------------------------------------------------------
+-- Loading ammo
+-- Whenever you're out of combat with a bow, gun or crossbow and your ammo slot
+-- is empty (or holds the wrong kind after a weapon swap), loads ammo you carry:
+-- the one you last had loaded if you have it, else the highest-level one of
+-- the right kind you can use. Uses the equip call, never a right-click: with
+-- a vendor open a right-click would sell it. Addons can't equip in combat.
+-- ---------------------------------------------------------------------------
+
+local LOAD_CHECK_DELAY = 0.5 -- lets the bags settle before checking
+local RETRY_AFTER = 10 -- seconds before trying the same ammo again after a failed load
+local loadPending = false
+local lastTry = {} -- itemID -> GetTime() of the last attempt
+local reportedFail = {} -- itemID -> true once a failure was printed (once per session)
+
+-- The best ammo of `kind` in your bags: itemID, name, or nil.
+local function carriedAmmo(kind)
+	local memory = characterMemory() or {}
+	local level = UnitLevel("player")
+	local bestID, bestLevel
+	for bag = 0, NUM_BAG_SLOTS or 4 do
+		for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
+			local info = C_Container.GetContainerItemInfo(bag, slot)
+			local itemID = info and info.itemID
+			if itemID and not isSecret(itemID) and projectileKind(itemID) == kind then
+				if itemID == memory[kind] then return itemID end
+				local _, minLevel = itemDetails(itemID)
+				minLevel = type(minLevel) == "number" and minLevel or 0
+				if minLevel <= level and (not bestLevel or minLevel > bestLevel) then
+					bestID, bestLevel = itemID, minLevel
+				end
+			end
+		end
+	end
+	return bestID
+end
+
+local function loadAmmo()
+	loadPending = false
+	if not H.db.ammoRestock.enabled or InCombatLockdown() then return end
+	local kind = weaponKind()
+	if not kind then return end
+	local loaded = GetInventoryItemID("player", AMMO_SLOT)
+	if loaded and (isSecret(loaded) or projectileKind(loaded) == kind) then return end
+	local itemID = carriedAmmo(kind)
+	if not itemID then return end
+	if lastTry[itemID] and GetTime() - lastTry[itemID] < RETRY_AFTER then return end
+	local equip = (C_Item and C_Item.EquipItemByName) or _G.EquipItemByName
+	if type(equip) ~= "function" then return end
+	lastTry[itemID] = GetTime()
+	pcall(equip, itemID)
+	C_Timer.After(LOAD_CHECK_DELAY, function()
+		local name = itemDetails(itemID) or ("item " .. itemID)
+		if GetInventoryItemID("player", AMMO_SLOT) == itemID then
+			print(PREFIX .. "loaded " .. name .. ".")
+		elseif not reportedFail[itemID] then
+			reportedFail[itemID] = true
+			print(PREFIX .. "couldn't load " .. name .. " into your ammo slot. Please report this.")
+		end
+	end)
+end
+
+local function loadSoon()
+	if loadPending then return end
+	loadPending = true
+	C_Timer.After(LOAD_CHECK_DELAY, loadAmmo)
+end
+
 local function buy(offer, stacks, id)
 	if type(_G.BuyMerchantItem) ~= "function" then
 		print(PREFIX .. "can't buy: this client has no BuyMerchantItem. Please report this.")
@@ -274,15 +348,19 @@ local function buy(offer, stacks, id)
 		end
 	end
 
+	-- One full stack per open slot, nothing more: on this client a purchase
+	-- goes into an empty slot rather than topping up a half-used stack
+	-- (adding room for the top-up bought a stack too many, 2026-11-29).
 	local moneyBefore, startCount = GetMoney(), itemCount(offer.itemID)
 	local goal = startCount + stacks * offer.maxStack
-	local buys, waits, requested = 0, 0, 0
+	local buys, tries, sentAt, requested = 0, 0, 0, 0
 
 	local function finish()
 		local bought = itemCount(offer.itemID) - startCount
 		if bought > 0 then
 			print(PREFIX .. "bought " .. bought .. " " .. offer.name .. " for "
 				.. formatMoney(moneyBefore - GetMoney()) .. ".")
+			loadSoon()
 		else
 			print(PREFIX .. "couldn't buy " .. offer.name .. ".")
 		end
@@ -292,14 +370,18 @@ local function buy(offer, stacks, id)
 		if id ~= session then return end
 		local now = itemCount(offer.itemID)
 		if lastCount and now <= lastCount then
-			-- The last purchase hasn't arrived yet: check again shortly, and
-			-- give up if it never does (out of gold, vendor sold out, etc.).
-			waits = waits + 1
-			if waits >= MAX_WAITS then return finish() end
+			-- The last purchase hasn't arrived yet. The server drops
+			-- transactions when there have been many in a row (a big sale
+			-- just before), so after RESEND_AFTER it's sent again, up to
+			-- MAX_TRIES times; then Huntard gives up (out of gold, sold out...).
+			if GetTime() - sentAt >= RESEND_AFTER then
+				if tries >= MAX_TRIES then return finish() end
+				tries, sentAt = tries + 1, GetTime()
+				BuyMerchantItem(offer.index, requested)
+			end
 			C_Timer.After(BUY_DELAY, function() step(lastCount) end)
 			return
 		end
-		waits = 0
 		-- Safety net: if a purchase ever delivers far more than asked for
 		-- (a vendor counting in bundles instead of items), stop right there.
 		if lastCount and now - lastCount > requested * 1.5 then
@@ -310,8 +392,12 @@ local function buy(offer, stacks, id)
 
 		-- Confirmed in-game: the amount is counted in single items, so ask for
 		-- a whole stack (or whatever's left of the goal) per purchase.
-		buys = buys + 1
 		requested = math.min(goal - now, offer.maxStack)
+		if GetMoney() - offer.price / offer.perPurchase * requested < floorCopper then
+			print(PREFIX .. "stopped to stay above your " .. H.db.ammoRestock.goldFloor .. "g floor.")
+			return finish()
+		end
+		buys, tries, sentAt = buys + 1, 1, GetTime()
 		BuyMerchantItem(offer.index, requested)
 		C_Timer.After(BUY_DELAY, function() step(now) end)
 	end
@@ -517,11 +603,32 @@ function R.Init()
 	events:RegisterEvent("MERCHANT_CLOSED")
 	events:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 	events:RegisterEvent("UNIT_INVENTORY_CHANGED")
+	events:RegisterEvent("BAG_UPDATE")
+	events:RegisterEvent("PLAYER_REGEN_ENABLED")
+	events:RegisterEvent("BAG_UPDATE_DELAYED")
+	events:RegisterEvent("PLAYER_ENTERING_WORLD")
 	events:SetScript("OnEvent", function(_, event, arg1)
-		if event == "MERCHANT_SHOW" then
+		if event == "BAG_UPDATE" then
+			lastBagChange = GetTime()
+		elseif event == "PLAYER_REGEN_ENABLED" or event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then
+			loadSoon()
+		elseif event == "MERCHANT_SHOW" then
 			session = session + 1
 			local id = session
-			C_Timer.After(START_DELAY, function() run(id) end)
+			-- Waits for any selling (AutoVendor's, or yours) to finish first:
+			-- the server drops transactions after many in a row, so buying
+			-- during a big sale lost the ammo purchases (2026-11-29).
+			local opened = GetTime()
+			lastBagChange = opened
+			local function waitQuiet()
+				if id ~= session then return end
+				local now = GetTime()
+				if (now - opened >= START_DELAY and now - lastBagChange >= QUIET_FOR) or now - opened >= QUIET_MAX then
+					return run(id)
+				end
+				C_Timer.After(BUY_DELAY, waitQuiet)
+			end
+			C_Timer.After(START_DELAY, waitQuiet)
 		elseif event == "MERCHANT_CLOSED" then
 			session = session + 1
 			hideChoice()
@@ -530,6 +637,7 @@ function R.Init()
 		else
 			recordLoadedAmmo()
 			if arg1 == RANGED_SLOT then checkWeaponSwap() end
+			loadSoon()
 		end
 	end)
 end

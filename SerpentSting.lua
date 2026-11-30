@@ -65,10 +65,11 @@ local H = Huntard
 H.SerpentSting = H.SerpentSting or {}
 
 -- Debuff length per sting, in seconds. Serpent Sting's 15 and Scorpid's 35 are
--- confirmed on Forever; Viper's 8 is the TBC value, not yet seen there.
+-- confirmed on Forever; Viper's 8 per the player (full = it has its own slot,
+-- see ViperAlert.lua).
 local STINGS = {
 	["Serpent Sting"] = { duration = 15 },
-	["Viper Sting"] = { duration = 8 },
+	["Viper Sting"] = { duration = 8, full = true },
 	["Scorpid Sting"] = { duration = 35 },
 }
 local LONGEST = 35
@@ -176,10 +177,24 @@ function H.SerpentSting.GetStatus()
 		currentTargetApplied = nil
 		return false
 	end
+	-- Viper Sting sits in its own cluster slot (ViperAlert.lua), not the
+	-- free spot this answer is used to place the Freezing Trap around.
+	if STINGS[r.name].full then return false end
 	if remaining <= alertWindow() then
 		return true, STINGS[r.name].icon, remaining, r.name
 	end
 	return false
+end
+
+-- (stingName, secondsRemaining) of your sting on the current target by your
+-- own cast timing, or nil. Includes the flight-time buffer.
+function H.SerpentSting.GetTargetSting()
+	if not H.Range.HasFightableTarget() then return nil end
+	local r = appliedForTarget()
+	if not r then return nil end
+	local remaining = expiresAt(r) - GetTime()
+	if remaining <= 0 then return nil end
+	return r.name, remaining
 end
 
 -- /huntard ssdebug -- dumps exactly what's tracked right now, to tell

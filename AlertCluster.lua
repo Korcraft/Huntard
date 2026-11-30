@@ -29,6 +29,10 @@ local GAP = 10 -- pixels between adjacent icons at scale 1.0
 -- simply take the next free spots (see the end of layout). Each returns a
 -- display status table or nil:
 --   { texture = ... } -- plain icon
+--   any icon status may add label = "CD" -- short text across the top
+--   any icon status may add badge = "2" -- notification badge (gold ring), top-right corner
+--   any icon status may add bar = { value, max, text } -- thin bar under the icon
+--   any icon status may add clock = cooldownFrame -- the provider's own Cooldown frame over the icon
 --   { texture = ..., countdown = secondsRemaining, cooldownWindow = windowSeconds } -- icon + countdown + swipe
 --   { text = "...", textColor = {r,g,b} } -- plain text, no icon
 --   { portrait = "unit", slash = true } -- that unit's own 3D portrait, optionally with a red diagonal slash over it
@@ -39,6 +43,7 @@ local PROVIDERS = {
 	function() return H.AlertIcon and H.AlertIcon.GetAspectStatus and H.AlertIcon.GetAspectStatus() end,
 	function() return H.PetHealth and H.PetHealth.GetHappinessStatus and H.PetHealth.GetHappinessStatus() end,
 	function() return H.PetHealth and H.PetHealth.GetDisplayStatus and H.PetHealth.GetDisplayStatus() end,
+	function() return H.HawkCounter and H.HawkCounter.GetStatus and H.HawkCounter.GetStatus() end,
 }
 
 local anchor
@@ -81,6 +86,50 @@ local function createSlotFrame()
 	f.countdown:SetPoint("BOTTOM", f, "BOTTOM", 0, 2)
 	f.countdown:SetTextColor(1, 1, 1, 1)
 
+	-- Short tag across the top of an icon (Viper Sting's "CD").
+	f.label = f:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge")
+	f.label:SetPoint("TOP", f, "TOP", 0, -2)
+	f.label:SetTextColor(1, 0.82, 0, 1)
+	f.label:Hide()
+
+	-- Notification badge in the top-right corner (the hawk count): a white
+	-- number in a thin gold ring on a dark disc. Its own frame, above the
+	-- cooldown swipe.
+	f.badge = CreateFrame("Frame", nil, f)
+	f.badge:SetFrameLevel(f.cooldownSwipe:GetFrameLevel() + 2)
+	local function disc(layer, sublevel, r, g, b, a)
+		local t = f.badge:CreateTexture(nil, layer, nil, sublevel)
+		t:SetColorTexture(r, g, b, a)
+		local mask = f.badge:CreateMaskTexture()
+		mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+		mask:SetAllPoints(t)
+		t:AddMaskTexture(mask)
+		return t
+	end
+	f.badge.ring = disc("ARTWORK", 0, 1, 0.82, 0, 1)
+	f.badge.ring:SetAllPoints()
+	f.badge.circle = disc("ARTWORK", 1, 0, 0, 0, 0.85)
+	f.badge.text = f.badge:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	-- Fills the badge and centres the digit in it both ways (a bare CENTER
+	-- anchor left it off-centre in the ring).
+	f.badge.text:SetAllPoints()
+	f.badge.text:SetJustifyH("CENTER")
+	f.badge.text:SetJustifyV("MIDDLE")
+	f.badge.text:SetTextColor(1, 1, 1, 1)
+	f.badge:Hide()
+
+	-- A thin bar under the icon (the next hawk's time left), with its seconds.
+	f.bar = CreateFrame("StatusBar", nil, f)
+	f.bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+	f.bar:SetStatusBarColor(1, 0.7, 0, 1)
+	f.bar.bg = f.bar:CreateTexture(nil, "BACKGROUND")
+	f.bar.bg:SetAllPoints()
+	f.bar.bg:SetColorTexture(0, 0, 0, 0.6)
+	f.bar.text = f.bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	f.bar.text:SetPoint("CENTER", 0, 0)
+	f.bar.text:SetTextColor(1, 1, 1, 1)
+	f.bar:Hide()
+
 	f.text = f:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge")
 	f.text:SetAllPoints()
 	f.text:SetJustifyH("CENTER")
@@ -111,6 +160,9 @@ local function createSlotFrame()
 	return f
 end
 
+local clockStash = CreateFrame("Frame") -- hidden parent for provider clocks not in a slot
+clockStash:Hide()
+
 local function applySlot(f, status, size)
 	f:SetSize(size, size)
 
@@ -118,6 +170,68 @@ local function applySlot(f, status, size)
 	-- the anchor underneath it.
 	f.onClick, f.tooltip = status.onClick, status.tooltip
 	f:EnableMouse((status.onClick ~= nil or status.tooltip ~= nil) and H.db.locked and true or false)
+
+	if status.label and not status.text then
+		f.label:SetFont(f.label:GetFont(), 18 * H.db.alertCluster.scale, "OUTLINE")
+		f.label:SetText(status.label)
+		f.label:Show()
+	else
+		f.label:Hide()
+	end
+
+	if status.badge then
+		local scale = H.db.alertCluster.scale
+		local d = 20 * scale
+		f.badge:SetSize(d, d)
+		local ring = math.max(1, 1.5 * scale)
+		f.badge.circle:ClearAllPoints()
+		f.badge.circle:SetPoint("TOPLEFT", ring, -ring)
+		f.badge.circle:SetPoint("BOTTOMRIGHT", -ring, ring)
+		f.badge:ClearAllPoints()
+		f.badge:SetPoint("CENTER", f, "TOPRIGHT", -3 * scale, -3 * scale)
+		f.badge.text:SetFont(f.badge.text:GetFont(), 13 * scale, "OUTLINE")
+		f.badge.text:SetText(status.badge)
+		f.badge:Show()
+	else
+		f.badge:Hide()
+	end
+
+	if status.bar then
+		local scale = H.db.alertCluster.scale
+		f.bar:ClearAllPoints()
+		f.bar:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -2 * scale)
+		f.bar:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -2 * scale)
+		f.bar:SetHeight(10 * scale)
+		f.bar:SetMinMaxValues(0, status.bar.max)
+		f.bar:SetValue(status.bar.value)
+		f.bar.text:SetFont(f.bar.text:GetFont(), 9 * scale, "OUTLINE")
+		f.bar.text:SetText(status.bar.text or "")
+		f.bar:Show()
+	else
+		f.bar:Hide()
+	end
+
+	-- A provider's own Cooldown frame (the game drives it from a cooldown Lua
+	-- may not be able to read), laid over this slot's icon. Taken off again
+	-- when this slot shows something else.
+	-- The clock remembers which slot holds it (clock.slot): when the alert
+	-- moves to another slot, the old slot must not take it back later.
+	if f.clock and f.clock ~= status.clock then
+		if f.clock.slot == f then
+			f.clock:SetParent(clockStash)
+			f.clock.slot = nil
+		end
+		f.clock = nil
+	end
+	local c = status.clock
+	if c and c.slot ~= f then
+		if c.slot then c.slot.clock = nil end
+		c.slot, f.clock = f, c
+		c:SetParent(f)
+		c:ClearAllPoints()
+		c:SetAllPoints(f)
+		c:SetFrameLevel(f.cooldownSwipe:GetFrameLevel())
+	end
 
 	local pinned = status.overlay or status.holder
 	if pinned then
@@ -291,9 +405,17 @@ local function layout()
 	if H.StingTimer and H.StingTimer.PlaceAt then
 		H.StingTimer.PlaceAt(anchor, freeSpot(0))
 	end
+	-- Then Viper Sting's cast-it icon (revealed by the game through a mana
+	-- gate, ViperAlert.lua), then the trap.
+	local okSting, stingLikely = pcall(function() return H.SerpentSting and H.SerpentSting.GetStatus() end)
+	local nextSpot = (okSting and stingLikely) and 1 or 0
+	if H.ViperAlert and H.ViperAlert.PlaceAt then
+		pcall(H.ViperAlert.PlaceAt, anchor, freeSpot(nextSpot))
+		local okArmed, isArmed = pcall(H.ViperAlert.IsArmed)
+		if okArmed and isArmed then nextSpot = nextSpot + 1 end
+	end
 	if H.FreezeTimer and H.FreezeTimer.PlaceAt then
-		local okSting, stingLikely = pcall(function() return H.SerpentSting and H.SerpentSting.GetStatus() end)
-		H.FreezeTimer.PlaceAt(anchor, freeSpot((okSting and stingLikely) and 1 or 0))
+		H.FreezeTimer.PlaceAt(anchor, freeSpot(nextSpot))
 	end
 
 	if H.FeedTray and H.FeedTray.SetAnchorSlot then

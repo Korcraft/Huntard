@@ -158,18 +158,21 @@ end
 -- copies always show the current settings.
 local function buildContent(page)
 	makeHeader(page, -46, "Pet Health Alert")
+	local reminders = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
+	reminders:SetSize(170, 22)
+	reminders:SetPoint("TOPRIGHT", -PAD, -44)
+	reminders:SetText("Pet Ability Reminders")
+	reminders:SetScript("OnClick", function() H.PetAbilities.ShowReminderList() end)
 	makeSlider(page, -68, "Alert at", 10, 75,
 		function() return H.db.petHealth.threshold end,
 		H.PetHealth.SetThreshold,
 		describePetThreshold)
 
 	makeHeader(page, -114, "Viper Sting")
-	makeSlider(page, -136, "Show icon at or below", 0, 100,
+	makeSlider(page, -136, "Low mana alert at or below", 1, 99,
 		function() return H.db.viperAlert.lowThreshold end,
-		H.ViperAlert.SetLowThreshold)
-	makeSlider(page, -178, "Hide icon at or above", 0, 100,
-		function() return H.db.viperAlert.highThreshold end,
-		H.ViperAlert.SetHighThreshold)
+		H.ViperAlert.SetLowThreshold,
+		function(pct) return pct .. "% mana" end)
 
 	makeHeader(page, -224, "Ammo Warnings")
 	for index, text in ipairs({ "First warning", "Second warning", "Final warning" }) do
@@ -190,7 +193,7 @@ local function buildContent(page)
 		H.AmmoRestock.SetGoldFloor,
 		function(gold) return gold .. " gold" end)
 
-	makeHeader(page, -518, "Preferred Aspect")
+	makeHeader(page, -518, "Preferred Aspect (off for now: any combat aspect counts)")
 	makeAspectButtons(page, -540)
 	makeCheckbox(page, -620, "Aspect alert only in combat",
 		function() return H.db.aspectAlertRequireCombat end,

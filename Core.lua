@@ -20,7 +20,7 @@ local DEFAULTS = {
 	warningText = { x = 0, y = -200, scale = 1.0 },
 	alertCluster = { x = 120, y = -200, scale = 1.0 },
 	petHealth = { threshold = 50 },
-	viperAlert = { lowThreshold = 20, highThreshold = 80 },
+	viperAlert = { lowThreshold = 20 },
 	ammoAlert = { thresholds = { 75, 50, 25 } },
 	ammoRestock = { enabled = true, fillPercent = 100, goldFloor = 1 },
 	ammoMemory = {}, -- [player GUID] = { arrow = itemID, bullet = itemID, lastKind = "arrow"|"bullet" }
@@ -149,6 +149,7 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
 		if H.PetAbilities and H.PetAbilities.Init then H.PetAbilities.Init() end
 		if H.AmmoAlert and H.AmmoAlert.Init then H.AmmoAlert.Init() end
 		if H.AmmoRestock and H.AmmoRestock.Init then H.AmmoRestock.Init() end
+		if H.HawkCounter and H.HawkCounter.Init then H.HawkCounter.Init() end
 		if H.Settings and H.Settings.Init then H.Settings.Init() end
 		print("|cff33ff99Huntard|r loaded. Type |cffffffff/huntard|r for settings or |cffffffff/huntard help|r for commands.")
 	end
@@ -189,7 +190,7 @@ local function printHelp()
 	print("  /huntard reset        - reset both back to their default position/size")
 	print("  /huntard combatonly   - toggle: aspect alert only while actually in combat (currently "
 		.. (H.db and H.db.aspectAlertRequireCombat and "ON" or "off") .. ")")
-	print("  /huntard preferaspect hawk|cheetah|pack|wild|fox|beast|eagle|monkey|any - only that exact aspect clears the warning (currently "
+	print("  /huntard preferaspect hawk|cheetah|pack|wild|fox|beast|eagle|monkey|any - (OFF for now: any combat aspect counts) only that exact aspect clears the warning (saved: "
 		.. (H.db and H.db.aspectAlert and H.db.aspectAlert.preferredAspect or "any") .. ")")
 	print("  /huntard debug        - print live melee/ranged range-check values against your current target")
 	print("  /huntard pethealthdebug - print whether your pet's health is currently readable or secret, and why")
@@ -205,18 +206,19 @@ local function printHelp()
 	print("  /huntard auradebug    - print what the UNIT_AURA instance tracker currently has, and whether a direct query is restricted right now")
 	print("  /huntard petdebug     - print what's readable about your active pet's abilities/ranks")
 	print("  /huntard pettest      - force a pet ability check right now (normally only runs on pet level-up)")
+	print("  /huntard petlist      - what your current pet is missing, with your reminder answers and Undo")
 	print("  /huntard petreminders - clear all pet ability Remind Me / Don't Remind Me history so popups re-evaluate fresh")
 	print("  /huntard pethealth N  - set the pet health alert threshold to N percent (10-75, currently "
 		.. (H.db and H.db.petHealth and H.db.petHealth.threshold or "?") .. "%, live right now: "
 		.. (H.PetHealth and H.PetHealth.GetLiveReadout and H.PetHealth.GetLiveReadout() or "?")
 		.. ") -- stand-in for a future slider")
 	print("  /huntard manadebug    - check whether mana is readable right now (run it mid-fight)")
+	print("  /huntard hawkdebug    - how the hawk icon's cooldown clock is being drawn")
+	print("  /huntard vipertest   - show the Viper Sting icon for 30 s whenever your mana is at or below the threshold (no Viper Sting or target needed)")
 	print("  /huntard happinessdebug - check whether pet happiness is readable right now")
 	print("  /huntard feeddebug    - list which bag items the Feed Pet tray would offer, and why")
-	print("  /huntard viperlow N   - show the Viper Sting icon at or below N percent mana (currently "
+	print("  /huntard viperlow N   - show the Viper Sting icon at or below N percent mana, on a target with mana (currently "
 		.. (H.db and H.db.viperAlert and H.db.viperAlert.lowThreshold or "?") .. "%)")
-	print("  /huntard viperhigh N  - hide the Viper Sting icon at or above N percent mana (currently "
-		.. (H.db and H.db.viperAlert and H.db.viperAlert.highThreshold or "?") .. "%)")
 	print("  /huntard ammodebug    - print what's readable about your equipped quiver/ammo pouch")
 	print("  /huntard restockdebug - show what ammo restocking would do at this vendor, and why (buys nothing)")
 	print("  /huntard ammo 75,50,25 - set the ammo warning thresholds, comma separated (currently "
@@ -290,6 +292,8 @@ SlashCmdList.HUNTARD = function(msg)
 		if H.PetAbilities then H.PetAbilities.Debug() end
 	elseif msg == "pettest" then
 		if H.PetAbilities then H.PetAbilities.ForceCheck() end
+	elseif msg == "petlist" then
+		if H.PetAbilities and H.PetAbilities.ShowReminderList then H.PetAbilities.ShowReminderList() end
 	elseif msg == "petreminders" then
 		local count = 0
 		for _ in pairs(H.db.petAbilities) do count = count + 1 end
@@ -303,9 +307,10 @@ SlashCmdList.HUNTARD = function(msg)
 	elseif msg:match("^viperlow%s+%d+$") then
 		local pct = H.ViperAlert.SetLowThreshold(tonumber(msg:match("%d+")))
 		print("|cff33ff99Huntard|r Viper Sting icon will show at or below " .. pct .. "% mana.")
-	elseif msg:match("^viperhigh%s+%d+$") then
-		local pct = H.ViperAlert.SetHighThreshold(tonumber(msg:match("%d+")))
-		print("|cff33ff99Huntard|r Viper Sting icon will hide at or above " .. pct .. "% mana.")
+	elseif msg == "vipertest" then
+		if H.ViperAlert then H.ViperAlert.Test() end
+	elseif msg == "hawkdebug" then
+		if H.HawkCounter then H.HawkCounter.Debug() end
 	elseif msg == "manadebug" then
 		if H.ViperAlert then H.ViperAlert.DebugMana() end
 	elseif msg == "happinessdebug" then
