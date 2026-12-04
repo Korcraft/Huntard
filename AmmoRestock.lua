@@ -35,11 +35,10 @@ local FAMILY_QUIVER, FAMILY_POUCH = 1, 2
 local DEFAULT_STACK = 200
 local START_DELAY = 0.3 -- earliest start; it then waits for selling to finish (QUIET_FOR)
 local BUY_DELAY = 0.25 -- how often to check whether the last purchase arrived
-local RESEND_AFTER = 1.5 -- seconds before a purchase that didn't arrive is sent again
-local MAX_TRIES = 3 -- sends per purchase before giving up
+local RESEND_AFTER = 3 -- seconds with no gold spent and no ammo before a purchase is sent again
+local MAX_TRIES = 5 -- sends per purchase before giving up
 local QUIET_FOR = 2.5 -- bags unchanged this long = AutoVendor (or you) done selling
 local QUIET_MAX = 20 -- start anyway after this many seconds
-local MAX_BUYS = 60
 
 -- Weapon subclass -> what it shoots.
 local WEAPON_KINDS = {
@@ -348,14 +347,20 @@ local function buy(offer, stacks, id)
 		end
 	end
 
-	-- One full stack per open slot, nothing more: on this client a purchase
-	-- goes into an empty slot rather than topping up a half-used stack
-	-- (adding room for the top-up bought a stack too many, 2026-11-29).
+	-- Exactly one full-stack purchase per empty slot, counted once at the
+	-- start (`stacks`), and never more. Half-used stacks are ignored. Earlier
+	-- versions decided when to stop from the arrow count or the bag slots and
+	-- bought a stack too many (2026-12-02, 2026-12-03).
+	--
+	-- A purchase counts as done as soon as your gold drops OR the arrows show
+	-- up, whichever the game reports first. It's sent again only if neither
+	-- happened after RESEND_AFTER (the server drops purchases after a big
+	-- sale), so a slow purchase is never bought twice.
 	local moneyBefore, startCount = GetMoney(), itemCount(offer.itemID)
-	local goal = startCount + stacks * offer.maxStack
-	local buys, tries, sentAt, requested = 0, 0, 0, 0
+	local done, tries, sentAt = 0, 0, 0
+	local waiting, moneyAtSend, countAtSend = false, 0, 0
 
-	local function finish()
+	local function finish(reason)
 		local bought = itemCount(offer.itemID) - startCount
 		if bought > 0 then
 			print(PREFIX .. "bought " .. bought .. " " .. offer.name .. " for "
@@ -364,44 +369,39 @@ local function buy(offer, stacks, id)
 		else
 			print(PREFIX .. "couldn't buy " .. offer.name .. ".")
 		end
+		if done < stacks then
+			print(PREFIX .. "bought " .. done .. " of " .. stacks .. " stacks ("
+				.. (reason or "unknown") .. "). Reopen the vendor to try again.")
+		end
 	end
 
-	local function step(lastCount)
+	local function send()
+		tries, sentAt = tries + 1, GetTime()
+		BuyMerchantItem(offer.index, offer.maxStack)
+	end
+
+	local function step()
 		if id ~= session then return end
-		local now = itemCount(offer.itemID)
-		if lastCount and now <= lastCount then
-			-- The last purchase hasn't arrived yet. The server drops
-			-- transactions when there have been many in a row (a big sale
-			-- just before), so after RESEND_AFTER it's sent again, up to
-			-- MAX_TRIES times; then Huntard gives up (out of gold, sold out...).
-			if GetTime() - sentAt >= RESEND_AFTER then
-				if tries >= MAX_TRIES then return finish() end
-				tries, sentAt = tries + 1, GetTime()
-				BuyMerchantItem(offer.index, requested)
+		if waiting then
+			if GetMoney() < moneyAtSend or itemCount(offer.itemID) > countAtSend then
+				done, waiting = done + 1, false
+			elseif GetTime() - sentAt >= RESEND_AFTER then
+				if tries >= MAX_TRIES then return finish("the vendor stopped responding") end
+				send()
 			end
-			C_Timer.After(BUY_DELAY, function() step(lastCount) end)
-			return
 		end
-		-- Safety net: if a purchase ever delivers far more than asked for
-		-- (a vendor counting in bundles instead of items), stop right there.
-		if lastCount and now - lastCount > requested * 1.5 then
-			print(PREFIX .. "stopped: the vendor gave more ammo than asked for. Please report this.")
-			return finish()
+		if not waiting then
+			if done >= stacks then return finish() end
+			if GetMoney() - perStack < floorCopper then
+				print(PREFIX .. "stopped to stay above your " .. H.db.ammoRestock.goldFloor .. "g floor.")
+				return finish("gold floor")
+			end
+			moneyAtSend, countAtSend, tries, waiting = GetMoney(), itemCount(offer.itemID), 0, true
+			send()
 		end
-		if now >= goal or buys >= MAX_BUYS then return finish() end
-
-		-- Confirmed in-game: the amount is counted in single items, so ask for
-		-- a whole stack (or whatever's left of the goal) per purchase.
-		requested = math.min(goal - now, offer.maxStack)
-		if GetMoney() - offer.price / offer.perPurchase * requested < floorCopper then
-			print(PREFIX .. "stopped to stay above your " .. H.db.ammoRestock.goldFloor .. "g floor.")
-			return finish()
-		end
-		buys, tries, sentAt = buys + 1, 1, GetTime()
-		BuyMerchantItem(offer.index, requested)
-		C_Timer.After(BUY_DELAY, function() step(now) end)
+		C_Timer.After(BUY_DELAY, step)
 	end
-	step(nil)
+	step()
 end
 
 -- ---------------------------------------------------------------------------

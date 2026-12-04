@@ -169,10 +169,19 @@ local function buildContent(page)
 		describePetThreshold)
 
 	makeHeader(page, -114, "Viper Sting")
-	makeSlider(page, -136, "Low mana alert at or below", 1, 99,
-		function() return H.db.viperAlert.lowThreshold end,
-		H.ViperAlert.SetLowThreshold,
-		function(pct) return pct .. "% mana" end)
+	if H.ViperAlert.ENABLED then
+		makeSlider(page, -136, "Low mana alert at or below", 1, 99,
+			function() return H.db.viperAlert.lowThreshold end,
+			H.ViperAlert.SetLowThreshold,
+			function(pct) return pct .. "% mana" end)
+	else
+		local note = page:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+		note:SetPoint("TOPLEFT", PAD, -140)
+		note:SetPoint("RIGHT", page, "RIGHT", -PAD, 0)
+		note:SetJustifyH("LEFT")
+		note:SetText("Alerts switched off: on this server Viper Sting drains the target's mana "
+			.. "but doesn't give you any.")
+	end
 
 	makeHeader(page, -224, "Ammo Warnings")
 	for index, text in ipairs({ "First warning", "Second warning", "Final warning" }) do

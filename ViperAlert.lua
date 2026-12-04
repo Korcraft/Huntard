@@ -32,6 +32,15 @@
 local H = Huntard
 H.ViperAlert = H.ViperAlert or {}
 
+-- SWITCHED OFF (2026-12-02): on Forever, Viper Sting drains the target's mana
+-- but gives the hunter nothing (player tested on a mana-using mob; the tooltip
+-- only says "draining 616 mana over 8 sec"). Everything below is kept intact:
+-- if the server ever makes it restore mana, set this to true and the alerts,
+-- the settings slider and /huntard viperlow / vipertest all come back.
+-- Sting tracking (SerpentSting.lua) still knows Viper Sting either way.
+local ENABLED = false
+H.ViperAlert.ENABLED = ENABLED
+
 local VIPER_STING_NAME = "Viper Sting"
 local VIPER_STING_SPELL_ID = 3034 -- rank 1
 local VIPER_STING_FALLBACK_ICON = "Interface\\Icons\\Ability_Hunter_AimedShot"
@@ -131,7 +140,7 @@ end
 -- ---------------------------------------------------------------------------
 
 function H.ViperAlert.GetStatus()
-	if not knowsViperSting() then return nil end
+	if not ENABLED or not knowsViperSting() then return nil end
 	local left = onTarget()
 	if left then
 		return { texture = icon(), countdown = left, cooldownWindow = DURATION }
@@ -226,6 +235,10 @@ end
 -- /huntard vipertest: for TEST_SECONDS, the cast-it icon ignores everything
 -- but your mana, so the gate can be checked before you know Viper Sting.
 function H.ViperAlert.Test()
+	if not ENABLED then
+		print("|cff33ff99Huntard|r Viper Sting alerts are switched off: on this server Viper Sting doesn't give you mana.")
+		return
+	end
 	testUntil = GetTime() + TEST_SECONDS
 	local alert = alertMana()
 	print("|cff33ff99Huntard|r Viper Sting icon test for " .. TEST_SECONDS .. " s: it shows while your mana is at or below "
@@ -259,6 +272,7 @@ function H.ViperAlert.DebugMana()
 end
 
 function H.ViperAlert.Init()
+	if not ENABLED then return end -- no frames, no events: PlaceAt/IsArmed stay inert
 	local _, _, spellIcon = getSpellInfoCompat(VIPER_STING_SPELL_ID)
 	viperIcon = spellIcon
 	initCastIcon()

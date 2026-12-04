@@ -140,6 +140,29 @@ local function spellInRange(spellName, unit)
 	return nil
 end
 
+-- Whether `spellName` is in range of `unit`, as the game answers it: true,
+-- false, nil (no answer: unknown spell, invalid unit), or a SECRET boolean if
+-- the client hides it (check with issecretvalue before using it in logic).
+-- Used for Mend Pet on "pet" (PetHealth.lua).
+function H.Range.SpellInRangeRaw(spellName, unit)
+	if not (rc and rc.findSpellIndex) then return nil end
+	local okIdx, index = pcall(function() return rc:findSpellIndex(spellName) end)
+	if not okIdx or not index then return nil end
+	if C_Spell and C_Spell.IsSpellInRange then
+		local ok, result = pcall(C_Spell.IsSpellInRange, index, unit)
+		if ok then return result end
+		return nil
+	end
+	if _G.IsSpellInRange then
+		local ok, result = pcall(_G.IsSpellInRange, index, BOOKTYPE_SPELL, unit)
+		if not ok then return nil end
+		if _G.issecretvalue and _G.issecretvalue(result) then return result end
+		if result == 1 then return true end
+		if result == 0 then return false end
+	end
+	return nil
+end
+
 -- Arcane Shot's own declared min/max range -- used both to normalize
 -- which third of the ranged zone the live bracket falls into, and to
 -- tell dead-zone from too-far.

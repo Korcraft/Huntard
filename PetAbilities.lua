@@ -178,6 +178,53 @@ end
 -- fully independent, so any number of them can be visible at once (up to
 -- Blizzard's own simultaneous-dialog limit).
 local registeredDialogs = {}
+local showWhereToLearn -- defined with the reminder list below
+
+-- Info buttons (popup and /huntard petlist) toggle on click only, no hover
+-- (the player's call, 2026-12-03): click opens the "where to learn it"
+-- window, click again closes it. It also closes when the button goes away
+-- (popup answered, list closed). The button's .row says which reminder.
+function H.PetAbilities.MakeInfoToggle(button)
+	local function isOpen(self) return GameTooltip:IsShown() and GameTooltip:IsOwned(self) end
+	button:SetScript("OnClick", function(self)
+		if isOpen(self) then
+			GameTooltip:Hide()
+		elseif self.row then
+			showWhereToLearn(self, self.row)
+		end
+	end)
+	button:SetScript("OnHide", function(self) if isOpen(self) then GameTooltip:Hide() end end)
+end
+
+-- The popup's Info button: the same hover tooltip as the list's Info button.
+-- It's Huntard's own button beside the dialog, not a third
+-- popup button, because popup buttons close the popup when clicked. The
+-- game reuses its few popup frames, so each frame gets one button, made the
+-- first time and pointed at whichever reminder that frame is showing.
+local function attachInfoButton(dialog, data)
+	if not (dialog and data) then return end
+	local b = dialog.huntardInfo
+	if not b then
+		b = CreateFrame("Button", nil, dialog, "UIPanelButtonTemplate")
+		b:SetSize(56, 22)
+		-- Just outside the right edge, level with the two buttons: inside the
+		-- dialog it would sit on top of the wrapped text.
+		b:SetPoint("BOTTOMLEFT", dialog, "BOTTOMRIGHT", 2, 16)
+		b:SetText("Info")
+		H.PetAbilities.MakeInfoToggle(b)
+		dialog.huntardInfo = b
+	end
+	b.row = { family = data.family, ability = data.ability, rank = data.rank }
+	b:Show()
+end
+
+local function detachInfoButton(dialog)
+	if dialog and dialog.huntardInfo then
+		dialog.huntardInfo:Hide()
+		dialog.huntardInfo.row = nil
+	end
+end
+
 local function ensureDialogRegistered(familyName, ability)
 	local dialogName = "HUNTARD_PET_ABILITY_" .. familyName .. "_" .. ability.name
 	if registeredDialogs[dialogName] then return dialogName end
@@ -187,6 +234,8 @@ local function ensureDialogRegistered(familyName, ability)
 		button2 = "Don't Remind Me",
 		OnAccept = onAccept,
 		OnCancel = onCancel,
+		OnShow = function(self, data) attachInfoButton(self, data or self.data) end,
+		OnHide = function(self) detachInfoButton(self) end,
 		timeout = 0,
 		whileDead = true,
 		hideOnEscape = true,
@@ -207,7 +256,7 @@ local function showPopup(familyName, ability, rank)
 
 	local dialogName = ensureDialogRegistered(familyName, ability)
 	StaticPopup_Show(dialogName, ability.name .. " (Rank " .. rank .. ")", ability.levels[rank],
-		{ key = key, rank = rank })
+		{ key = key, rank = rank, family = familyName, ability = ability.name })
 end
 
 -- The rank the pet should have but doesn't (missing, or a lower rank known),
@@ -354,7 +403,7 @@ end
 -- The Info button's tooltip: where to learn that rank. Trainer abilities say
 -- so; tamed ones list the closest beasts that teach it (PetBeasts.lua, from
 -- Petopia Forever), closest and tameable first.
-local function showWhereToLearn(owner, row)
+function showWhereToLearn(owner, row)
 	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
 	local title = row.ability .. (row.rank and (" Rank " .. row.rank) or "")
 	GameTooltip:AddLine(title, 1, 1, 1)
@@ -419,7 +468,7 @@ refreshList = function()
 			r.info:SetSize(56, 22)
 			r.info:SetPoint("RIGHT", r.button, "LEFT", -6, 0)
 			r.info:SetText("Info")
-			r.info:SetScript("OnLeave", function() GameTooltip:Hide() end)
+			H.PetAbilities.MakeInfoToggle(r.info)
 			listFrame.rows[i] = r
 		end
 		r:ClearAllPoints()
@@ -427,7 +476,8 @@ refreshList = function()
 		r.text:SetText(row.text)
 		r.button:SetScript("OnClick", function() undo(row.key) end)
 		r.button:SetEnabled(row.answered)
-		r.info:SetScript("OnEnter", function(self) showWhereToLearn(self, row) end)
+		if r.info.row and r.info.row.key ~= row.key and GameTooltip:IsOwned(r.info) then GameTooltip:Hide() end
+		r.info.row = row
 		r:Show()
 	end
 	for i = #rows + 1, #listFrame.rows do listFrame.rows[i]:Hide() end

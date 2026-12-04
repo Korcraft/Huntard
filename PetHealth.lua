@@ -324,6 +324,14 @@ function H.PetHealth.Debug()
 				unit, unit, tostring(okCompare), compareText, tostring(compareIsSecret)))
 		end
 	end
+	-- Mend Pet range (the red outline). Run it near the pet and again 25+ yd away.
+	do
+		local r = H.Range.SpellInRangeRaw(MEND_PET_NAME, "pet")
+		add("Mend Pet in range of pet: " .. (isSecretValue(r) and "<secret>" or tostring(r))
+			.. "  (true = close enough, false = too far, nil = no answer)")
+		add("SetAlphaFromBoolean available: " .. tostring(rangeOutline ~= nil and rangeOutline.SetAlphaFromBoolean ~= nil))
+		add("")
+	end
 	checkUnit("pet")
 	checkUnit("player")
 	-- Testing whether this restriction is specific to YOUR OWN health
@@ -360,6 +368,34 @@ local MEND_PET_SPELL_ID = 136 -- rank 1; fallback if the name lookup fails
 -- Mend Pet icon is revealed. See AlertCluster's layout().
 local alertFrame, alertGate, alertShifter, alertTestUntil
 local gateHealth = 0 -- the alert number the gate's range is currently set to
+
+-- RED OUTLINE when you're too far from your pet for Mend Pet (20 yd on
+-- Forever, per the player). Asks the game whether Mend Pet is in range of
+-- "pet" -- the same spell range check the target range display uses. The
+-- outline lives inside the icon's revealed area, so it only ever shows
+-- together with the Mend Pet icon. No answer = no outline. If the answer is
+-- secret, it's handed to SetAlphaFromBoolean (made for secret booleans)
+-- without Lua reading it; on a client without that, no outline.
+-- Unconfirmed in-game (2026-12-03): /huntard pethealthdebug reports the raw answer.
+local OUTLINE_SIZE = 3
+local rangeOutline
+
+local function isSecretValue(v)
+	return _G.issecretvalue and _G.issecretvalue(v) or false
+end
+
+local function updateRangeOutline()
+	if not rangeOutline then return end
+	local inRange = H.Range.SpellInRangeRaw(MEND_PET_NAME, "pet")
+	if isSecretValue(inRange) then
+		if not (rangeOutline.SetAlphaFromBoolean
+			and pcall(rangeOutline.SetAlphaFromBoolean, rangeOutline, inRange, 0, 1)) then
+			rangeOutline:SetAlpha(0)
+		end
+		return
+	end
+	rangeOutline:SetAlpha(inRange == false and 1 or 0)
+end
 
 function H.PetHealth.TestAlert()
 	alertTestUntil = GetTime() + ALERT_TEST_SECONDS
@@ -471,6 +507,7 @@ function H.PetHealth.GetDisplayStatus()
 
 	if alertTestUntil and GetTime() < alertTestUntil then
 		setGateValue(gateHealth)
+		updateRangeOutline()
 		alertFrame:Show()
 		return { overlay = alertFrame }
 	end
@@ -506,6 +543,7 @@ function H.PetHealth.GetDisplayStatus()
 		hideAlert()
 		return nil
 	end
+	updateRangeOutline()
 	alertFrame:Show()
 	return { overlay = alertFrame }
 end
@@ -700,6 +738,25 @@ local function initAlertDisplay()
 	local icon = content:CreateTexture(nil, "ARTWORK")
 	icon:SetAllPoints()
 	icon:SetTexture(mendPetIcon)
+
+	-- Inside `content`, so the gate reveals and hides it with the icon.
+	rangeOutline = CreateFrame("Frame", nil, content)
+	rangeOutline:SetAllPoints()
+	rangeOutline:SetFrameLevel(content:GetFrameLevel() + 1)
+	for _, edge in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+		local t = rangeOutline:CreateTexture(nil, "OVERLAY")
+		t:SetColorTexture(1, 0.1, 0.1, 1)
+		if edge == "TOP" or edge == "BOTTOM" then
+			t:SetPoint(edge .. "LEFT")
+			t:SetPoint(edge .. "RIGHT")
+			t:SetHeight(OUTLINE_SIZE)
+		else
+			t:SetPoint("TOP" .. edge)
+			t:SetPoint("BOTTOM" .. edge)
+			t:SetWidth(OUTLINE_SIZE)
+		end
+	end
+	rangeOutline:SetAlpha(0)
 
 	alertFrame:Hide()
 end

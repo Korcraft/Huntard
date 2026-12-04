@@ -214,11 +214,15 @@ local function printHelp()
 		.. ") -- stand-in for a future slider")
 	print("  /huntard manadebug    - check whether mana is readable right now (run it mid-fight)")
 	print("  /huntard hawkdebug    - how the hawk icon's cooldown clock is being drawn")
-	print("  /huntard vipertest   - show the Viper Sting icon for 30 s whenever your mana is at or below the threshold (no Viper Sting or target needed)")
+	if H.ViperAlert and H.ViperAlert.ENABLED then
+		print("  /huntard vipertest   - show the Viper Sting icon for 30 s whenever your mana is at or below the threshold (no Viper Sting or target needed)")
+	end
 	print("  /huntard happinessdebug - check whether pet happiness is readable right now")
 	print("  /huntard feeddebug    - list which bag items the Feed Pet tray would offer, and why")
-	print("  /huntard viperlow N   - show the Viper Sting icon at or below N percent mana, on a target with mana (currently "
-		.. (H.db and H.db.viperAlert and H.db.viperAlert.lowThreshold or "?") .. "%)")
+	if H.ViperAlert and H.ViperAlert.ENABLED then
+		print("  /huntard viperlow N   - show the Viper Sting icon at or below N percent mana, on a target with mana (currently "
+			.. (H.db and H.db.viperAlert and H.db.viperAlert.lowThreshold or "?") .. "%)")
+	end
 	print("  /huntard ammodebug    - print what's readable about your equipped quiver/ammo pouch")
 	print("  /huntard restockdebug - show what ammo restocking would do at this vendor, and why (buys nothing)")
 	print("  /huntard ammo 75,50,25 - set the ammo warning thresholds, comma separated (currently "
@@ -304,6 +308,8 @@ SlashCmdList.HUNTARD = function(msg)
 		local alertHealth = H.PetHealth.GetAlertHealth()
 		print("|cff33ff99Huntard|r pet health alert threshold set to " .. pct .. "%"
 			.. (alertHealth and (" (" .. alertHealth .. " health on this pet).") or "."))
+	elseif msg:match("^viperlow%s+%d+$") and not H.ViperAlert.ENABLED then
+		H.ViperAlert.Test() -- prints the "switched off" note
 	elseif msg:match("^viperlow%s+%d+$") then
 		local pct = H.ViperAlert.SetLowThreshold(tonumber(msg:match("%d+")))
 		print("|cff33ff99Huntard|r Viper Sting icon will show at or below " .. pct .. "% mana.")
