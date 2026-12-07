@@ -154,36 +154,20 @@ local function popupKey(familyName, abilityName)
 	return familyName .. ":" .. abilityName
 end
 
-local TRAINER_TEXT = "Your pet can learn a new rank of %s from the pet trainer (available since level %d)."
-local TAME_TEXT = "Your pet is missing %s (or has an outdated rank) -- this can only be learned by taming another beast that knows it, then teaching your pet."
-
+-- The answers live in the reminder list window: the auto popup and
+-- /huntard petlist are the same window (the player's call, 2026-12-07).
 -- The answer is saved with the rank it was about, so a newer rank unlocking
 -- later asks again even after "Don't Remind Me".
-local function onAccept(self, data)
-	dbState()[data.key] = { lastShown = time(), dismissed = false, rank = data.rank }
-end
-local function onCancel(self, data)
-	dbState()[data.key] = { lastShown = time(), dismissed = true, rank = data.rank }
+local function answer(key, rank, dismissed)
+	dbState()[key] = { lastShown = time(), dismissed = dismissed, rank = rank }
 end
 
--- Each ability gets its OWN StaticPopupDialogs entry (registered lazily,
--- the first time it's actually needed) rather than sharing just two
--- templates split by method. Confirmed live: WoW's StaticPopup system does
--- NOT show two simultaneous instances of the identical "which" template --
--- a second StaticPopup_Show call for an already-visible "which" just
--- overwrites its text/data instead of stacking a new dialog, so Claw and
--- Bite (both the "tame another pet" type) were silently clobbering each
--- other and only the last one ever rendered. Giving every ability a
--- distinct dialog name (e.g. "HUNTARD_PET_ABILITY_Bear_Claw") makes them
--- fully independent, so any number of them can be visible at once (up to
--- Blizzard's own simultaneous-dialog limit).
-local registeredDialogs = {}
 local showWhereToLearn -- defined with the reminder list below
 
--- Info buttons (popup and /huntard petlist) toggle on click only, no hover
--- (the player's call, 2026-12-03): click opens the "where to learn it"
--- window, click again closes it. It also closes when the button goes away
--- (popup answered, list closed). The button's .row says which reminder.
+-- Info buttons toggle on click only, no hover (the player's call,
+-- 2026-12-03): click opens the "where to learn it" window, click again
+-- closes it. It also closes when the button goes away (list closed).
+-- The button's .row says which reminder.
 function H.PetAbilities.MakeInfoToggle(button)
 	local function isOpen(self) return GameTooltip:IsShown() and GameTooltip:IsOwned(self) end
 	button:SetScript("OnClick", function(self)
@@ -194,69 +178,6 @@ function H.PetAbilities.MakeInfoToggle(button)
 		end
 	end)
 	button:SetScript("OnHide", function(self) if isOpen(self) then GameTooltip:Hide() end end)
-end
-
--- The popup's Info button: the same hover tooltip as the list's Info button.
--- It's Huntard's own button beside the dialog, not a third
--- popup button, because popup buttons close the popup when clicked. The
--- game reuses its few popup frames, so each frame gets one button, made the
--- first time and pointed at whichever reminder that frame is showing.
-local function attachInfoButton(dialog, data)
-	if not (dialog and data) then return end
-	local b = dialog.huntardInfo
-	if not b then
-		b = CreateFrame("Button", nil, dialog, "UIPanelButtonTemplate")
-		b:SetSize(56, 22)
-		-- Just outside the right edge, level with the two buttons: inside the
-		-- dialog it would sit on top of the wrapped text.
-		b:SetPoint("BOTTOMLEFT", dialog, "BOTTOMRIGHT", 2, 16)
-		b:SetText("Info")
-		H.PetAbilities.MakeInfoToggle(b)
-		dialog.huntardInfo = b
-	end
-	b.row = { family = data.family, ability = data.ability, rank = data.rank }
-	b:Show()
-end
-
-local function detachInfoButton(dialog)
-	if dialog and dialog.huntardInfo then
-		dialog.huntardInfo:Hide()
-		dialog.huntardInfo.row = nil
-	end
-end
-
-local function ensureDialogRegistered(familyName, ability)
-	local dialogName = "HUNTARD_PET_ABILITY_" .. familyName .. "_" .. ability.name
-	if registeredDialogs[dialogName] then return dialogName end
-	StaticPopupDialogs[dialogName] = {
-		text = (ability.method == METHOD_TRAINER) and TRAINER_TEXT or TAME_TEXT,
-		button1 = "Remind Me",
-		button2 = "Don't Remind Me",
-		OnAccept = onAccept,
-		OnCancel = onCancel,
-		OnShow = function(self, data) attachInfoButton(self, data or self.data) end,
-		OnHide = function(self) detachInfoButton(self) end,
-		timeout = 0,
-		whileDead = true,
-		hideOnEscape = true,
-		showAlert = true,
-	}
-	registeredDialogs[dialogName] = true
-	return dialogName
-end
-
-local function showPopup(familyName, ability, rank)
-	local key = popupKey(familyName, ability.name)
-	local state = dbState()[key]
-	if state and state.rank and rank > state.rank then
-		state = nil -- answered for an older rank
-	end
-	if state and state.dismissed then return end
-	if state and state.lastShown and (time() - state.lastShown) < REMIND_INTERVAL then return end
-
-	local dialogName = ensureDialogRegistered(familyName, ability)
-	StaticPopup_Show(dialogName, ability.name .. " (Rank " .. rank .. ")", ability.levels[rank],
-		{ key = key, rank = rank, family = familyName, ability = ability.name })
 end
 
 -- The rank the pet should have but doesn't (missing, or a lower rank known),
@@ -281,36 +202,20 @@ local function rankNeeded(ability, petLevel, knownNames, knownRanks)
 end
 
 local lastCheckedLevel
+local checkPet -- defined after the reminder list
 
-local function checkPet()
-	local family = UnitCreatureFamily("pet")
-	local petLevel = UnitLevel("pet")
-	if not family or not petLevel or petLevel <= 0 then return end
-
-	local abilities = FAMILY_ABILITIES[family]
-	if not abilities then return end -- family not sourced yet
-
-	local knownNames, knownRanks = scanPetActionBar()
-
-	for _, ability in ipairs(abilities) do
-		local rank = rankNeeded(ability, petLevel, knownNames, knownRanks)
-		if rank then showPopup(family, ability, rank) end
-	end
-end
-
--- /huntard pettest -- runs the same check Init() only normally runs on a
--- real pet level-up, so the popup(s) can be seen immediately without
--- waiting for your pet to actually level.
 -- ---------------------------------------------------------------------------
--- The reminder list (/huntard petlist, or the button in Huntard's settings):
--- what the pet you have out is missing right now (rebuilt each time it opens),
--- with your answer to each reminder and an Undo.
---   "Don't Remind Me" -> never again
+-- The reminder list (/huntard petlist, the button in Huntard's settings, and
+-- the automatic popup -- all the same window): what the pet you have out is
+-- missing right now (rebuilt each time it opens). Each new reminder gets
 --   "Remind Me"       -> snoozed for 24 hours
--- Undo forgets the answer, so the reminder can show again next check.
+--   "Don't Remind Me" -> never again (until a newer rank unlocks)
+-- and an answered one gets Undo, which forgets the answer so the reminder
+-- shows again next check.
 -- ---------------------------------------------------------------------------
 
 local listFrame
+local LIST_W = 720
 
 -- Checks your current pet first: a reminder it no longer needs (you've
 -- trained it since) is dropped, and each one it still needs gets the rank
@@ -369,20 +274,24 @@ local function reminderRows()
 		if rank then
 			local key = popupKey(family, ability.name)
 			local state = dbState()[key]
-			local status
+			-- pending = needs an answer now (new, or its snooze ran out); these
+			-- are what make the window pop up on its own.
+			local status, pending
 			if not state or (state.rank and rank > state.rank) then
-				status = "|cff80ff80will remind you|r"
+				status = "|cff80ff80new|r"
 				state = nil
+				pending = true
 			elseif state.dismissed then
 				status = "|cffff6060never remind|r"
 			elseif state.lastShown and time() - state.lastShown < REMIND_INTERVAL then
 				status = "snoozed until " .. date("%a %H:%M", state.lastShown + REMIND_INTERVAL)
 			else
-				status = "|cff80ff80snooze over (shows again)|r"
+				status = "|cff80ff80snooze over|r"
+				pending = true
 			end
 			local level = ability.levels[rank]
 			rows[#rows + 1] = {
-				key = key, answered = state ~= nil,
+				key = key, answered = state ~= nil, pending = pending or false,
 				text = ability.name .. " Rank " .. rank .. (level and (" (pet level " .. level .. ")") or "") .. " -- " .. status,
 				family = family, ability = ability.name, rank = rank,
 			}
@@ -442,7 +351,6 @@ end
 local function undo(key)
 	dbState()[key] = nil
 	refreshList()
-	H.PetAbilities.ForceCheck()
 end
 
 refreshList = function()
@@ -455,18 +363,28 @@ refreshList = function()
 		local r = listFrame.rows[i]
 		if not r then
 			r = CreateFrame("Frame", nil, listFrame)
-			r:SetSize(608, ROW_H)
+			r:SetSize(LIST_W - 32, ROW_H)
 			r.text = r:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 			r.text:SetPoint("LEFT", 0, 0)
-			r.text:SetWidth(470)
+			r.text:SetWidth(LIST_W - 32 - 290)
 			r.text:SetJustifyH("LEFT")
+			-- Right side: [Info] then either [Remind Me][Don't Remind Me]
+			-- (needs an answer) or [Undo] (answered). Info stays in one column.
+			r.dont = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
+			r.dont:SetSize(124, 22)
+			r.dont:SetPoint("RIGHT", 0, 0)
+			r.dont:SetText("Don't Remind Me")
+			r.remind = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
+			r.remind:SetSize(90, 22)
+			r.remind:SetPoint("RIGHT", r.dont, "LEFT", -6, 0)
+			r.remind:SetText("Remind Me")
 			r.button = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
 			r.button:SetSize(70, 22)
 			r.button:SetPoint("RIGHT", 0, 0)
 			r.button:SetText("Undo")
 			r.info = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
 			r.info:SetSize(56, 22)
-			r.info:SetPoint("RIGHT", r.button, "LEFT", -6, 0)
+			r.info:SetPoint("RIGHT", r.remind, "LEFT", -6, 0)
 			r.info:SetText("Info")
 			H.PetAbilities.MakeInfoToggle(r.info)
 			listFrame.rows[i] = r
@@ -474,7 +392,12 @@ refreshList = function()
 		r:ClearAllPoints()
 		r:SetPoint("TOPLEFT", listFrame, "TOPLEFT", 16, -TOP - (i - 1) * ROW_H)
 		r.text:SetText(row.text)
+		r.remind:SetScript("OnClick", function() answer(row.key, row.rank, false); refreshList() end)
+		r.dont:SetScript("OnClick", function() answer(row.key, row.rank, true); refreshList() end)
+		r.remind:SetShown(row.pending)
+		r.dont:SetShown(row.pending)
 		r.button:SetScript("OnClick", function() undo(row.key) end)
+		r.button:SetShown(not row.pending)
 		r.button:SetEnabled(row.answered)
 		if r.info.row and r.info.row.key ~= row.key and GameTooltip:IsOwned(r.info) then GameTooltip:Hide() end
 		r.info.row = row
@@ -486,7 +409,7 @@ refreshList = function()
 	for _, row in ipairs(rows) do if row.answered then anyAnswered = true end end
 	listFrame.undoAll:SetEnabled(anyAnswered)
 	local height = TOP + #rows * ROW_H + 50
-	listFrame:SetSize(640, height)
+	listFrame:SetSize(LIST_W, height)
 end
 
 function H.PetAbilities.ShowReminderList()
@@ -508,7 +431,7 @@ function H.PetAbilities.ShowReminderList()
 		title:SetText("Huntard: pet ability reminders")
 		listFrame.heading = listFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 		listFrame.heading:SetPoint("TOPLEFT", 16, -40)
-		listFrame.heading:SetWidth(608)
+		listFrame.heading:SetWidth(LIST_W - 32)
 		listFrame.heading:SetJustifyH("LEFT")
 		listFrame.rows = {}
 		listFrame.undoAll = CreateFrame("Button", nil, listFrame, "UIPanelButtonTemplate")
@@ -520,7 +443,6 @@ function H.PetAbilities.ShowReminderList()
 			local state = dbState()
 			for _, row in ipairs(listFrame.rowsShown or {}) do state[row.key] = nil end
 			refreshList()
-			H.PetAbilities.ForceCheck()
 		end)
 		local close = CreateFrame("Button", nil, listFrame, "UIPanelButtonTemplate")
 		close:SetSize(80, 22)
@@ -529,11 +451,32 @@ function H.PetAbilities.ShowReminderList()
 		close:SetScript("OnClick", function() listFrame:Hide() end)
 		table.insert(UISpecialFrames, "HuntardPetReminderList") -- Esc closes it
 		listFrame:SetScript("OnShow", refreshList)
+		-- Closing without answering counts as "Remind Me" (snoozed 24h),
+		-- so the window doesn't pop up again on every login or level.
+		listFrame:SetScript("OnHide", function()
+			for _, row in ipairs(listFrame.rowsShown or {}) do
+				if row.pending then answer(row.key, row.rank, false) end
+			end
+		end)
 	end
 	listFrame:Show()
 	refreshList()
 end
 
+-- The automatic check (pet level-up, login): if anything needs an answer,
+-- open the same window /huntard petlist shows.
+checkPet = function()
+	local rows = reminderRows()
+	for _, row in ipairs(rows) do
+		if row.pending then
+			if listFrame and listFrame:IsShown() then refreshList() else H.PetAbilities.ShowReminderList() end
+			return
+		end
+	end
+end
+
+-- /huntard pettest -- runs the automatic check now, without waiting for a
+-- pet level-up.
 function H.PetAbilities.ForceCheck()
 	checkPet()
 end
