@@ -1,0 +1,59 @@
+# Every push to main becomes a GitHub release, so WowUp (and anything else
+# that follows GitHub releases) picks it up as an update.
+#
+# The version comes from "## Version:" in the .toc, so bump it before each
+# push. If that version was already released, this fails with a message
+# saying so instead of overwriting the old release.
+#
+# No third-party actions: plain git plus the gh CLI that ships on the runner.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Build zip and publish release
+        run: |
+          set -euo pipefail
+          name="${GITHUB_REPOSITORY#*/}"
+          git clone --quiet "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" src
+          cd src
+          git checkout --quiet "$GITHUB_SHA"
+
+          version="$(sed -n 's/^## Version:[[:space:]]*//p' "$name.toc" | tr -d '\r[:space:]')"
+          if [ -z "$version" ]; then
+            echo "::error::No '## Version:' line in $name.toc"; exit 1
+          fi
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::$tag is already released. Bump '## Version:' in $name.toc and push again."
+            exit 1
+          fi
+
+          # Notes: the commit subjects since the previous release.
+          prev="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+          if [ -n "$prev" ]; then
+            notes="$(git log "$prev..HEAD" --no-merges --format='- %s')"
+          else
+            notes="$(git log --no-merges --format='- %s')"
+          fi
+
+          # Same layout as the earlier hand-made releases: a zip holding the
+          # addon folder. Files marked export-ignore in .gitattributes are left out.
+          zip="$name-$version.zip"
+          git archive --format=zip --prefix="$name/" -o "../$zip" HEAD
+
+          gh release create "$tag" "../$zip" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$name $version" \
+            --notes "$notes"
