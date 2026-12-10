@@ -27,8 +27,9 @@ local DEFAULTS = {
 	aspectAlert = { preferredAspect = nil },
 	aspectAlertRequireCombat = false,
 	petAbilities = {},
-	freezeTimer = { enabled = true, anySource = false, hiddenPlates = true, window = 3 },
+	freezeTimer = { enabled = true, anySource = false, hiddenPlates = true, window = 11 }, -- 11 = the whole freeze
 	serpentSting = { window = 3 },
+	growl = { enabled = true, dungeon = nil }, -- dungeon: the instance you're on a visit to (survives ghost runs)
 }
 
 local function applyDefaults(db, defaults)
@@ -147,6 +148,7 @@ eventFrame:SetScript("OnEvent", function(_, event, addonName)
 		if H.FreezeTimer and H.FreezeTimer.Init then H.FreezeTimer.Init() end
 		if H.StingTimer and H.StingTimer.Init then H.StingTimer.Init() end
 		if H.PetAbilities and H.PetAbilities.Init then H.PetAbilities.Init() end
+		if H.GrowlAlert and H.GrowlAlert.Init then H.GrowlAlert.Init() end
 		if H.AmmoAlert and H.AmmoAlert.Init then H.AmmoAlert.Init() end
 		if H.AmmoRestock and H.AmmoRestock.Init then H.AmmoRestock.Init() end
 		if H.HawkCounter and H.HawkCounter.Init then H.HawkCounter.Init() end
@@ -198,15 +200,19 @@ local function printHelp()
 	print("  /huntard ssdebug      - print exactly what sting tracking (Serpent, Viper, Scorpid) currently has recorded")
 	print("  /huntard stingtest    - preview the sting countdown")
 	print("  /huntard stingstatus  - say whether the sting countdown is set up")
-	print("  /huntard freezetest   - preview the Freezing Trap 3-2-1 countdown")
+	print("  /huntard freezetest   - preview the Freezing Trap countdown")
 	print("  /huntard freezestatus - say whether the Freezing Trap icon is set up, and what it watches")
+	print("  /huntard platesettings - list every nameplate setting this client has (values, defaults, descriptions)")
 	print("  /huntard freezeany    - toggle: show ANY hunter's Freezing Trap, not just yours (try this if yours never shows)")
 	print("  /huntard traptest     - record what can be seen about Freezing Trap (run again to stop and show the log)")
 	print("  /huntard bufframedebug - print exactly what's live-detected right now via Blizzard's default buff icon row")
 	print("  /huntard auradebug    - print what the UNIT_AURA instance tracker currently has, and whether a direct query is restricted right now")
 	print("  /huntard petdebug     - print what's readable about your active pet's abilities/ranks")
 	print("  /huntard pettest      - force a pet ability check right now (normally only runs on pet level-up)")
-	print("  /huntard petlist      - what your current pet is missing, with your reminder answers and Undo")
+	print("  /huntard growltest    - show the dungeon Growl alert now and what the game says about Growl")
+	print("  /huntard petlist      - what each of your pets is missing (stabled ones as last seen), with your reminder answers and Undo")
+	print("  /huntard stabledebug  - with the stable master's window open: what the game says about your stable")
+	print("  /huntard talents      - list your talents and the game's trap/sting text, to see what talents change")
 	print("  /huntard petreminders - clear all pet ability Remind Me / Don't Remind Me history so popups re-evaluate fresh")
 	print("  /huntard pethealth N  - set the pet health alert threshold to N percent (10-75, currently "
 		.. (H.db and H.db.petHealth and H.db.petHealth.threshold or "?") .. "%, live right now: "
@@ -278,6 +284,8 @@ SlashCmdList.HUNTARD = function(msg)
 		if H.StingTimer then print("|cff33ff99Huntard|r Sting countdown: " .. H.StingTimer.StatusText()) end
 	elseif msg == "freezetest" then
 		if H.FreezeTimer then H.FreezeTimer.Preview() end
+	elseif msg == "platesettings" then
+		if H.FreezeTimer and H.FreezeTimer.PlateSettingsDump then H.FreezeTimer.PlateSettingsDump() end
 	elseif msg == "freezestatus" then
 		if H.FreezeTimer then print("|cff33ff99Huntard|r Freezing Trap icon: " .. H.FreezeTimer.StatusText()) end
 	elseif msg == "freezeany" then
@@ -296,6 +304,12 @@ SlashCmdList.HUNTARD = function(msg)
 		if H.PetAbilities then H.PetAbilities.Debug() end
 	elseif msg == "pettest" then
 		if H.PetAbilities then H.PetAbilities.ForceCheck() end
+	elseif msg == "talents" then
+		if H.TalentDump then H.TalentDump() end
+	elseif msg == "stabledebug" then
+		if H.PetAbilities and H.PetAbilities.StableDebug then H.PetAbilities.StableDebug() end
+	elseif msg == "growltest" then
+		if H.GrowlAlert then H.GrowlAlert.Test() end
 	elseif msg == "petlist" then
 		if H.PetAbilities and H.PetAbilities.ShowReminderList then H.PetAbilities.ShowReminderList() end
 	elseif msg == "petreminders" then

@@ -326,9 +326,24 @@ local function loadSoon()
 	C_Timer.After(LOAD_CHECK_DELAY, loadAmmo)
 end
 
+-- AutoVendor's vendor visit report (if AutoVendor is installed): the ammo
+-- goes on AutoVendor's list as a cost, so its net covers selling, repairs
+-- and ammo together. Huntard holds the list open while it decides and buys,
+-- and lets go when done; without AutoVendor, Huntard prints its own line.
+local function visitReport() return _G.AutoVendorVisit end
+local function visitHold()
+	local v = visitReport()
+	if v then pcall(v.Hold, "Huntard") end
+end
+local function visitRelease()
+	local v = visitReport()
+	if v then pcall(v.Release, "Huntard") end
+end
+
 local function buy(offer, stacks, id)
 	if type(_G.BuyMerchantItem) ~= "function" then
 		print(PREFIX .. "can't buy: this client has no BuyMerchantItem. Please report this.")
+		visitRelease()
 		return
 	end
 	local floorCopper = H.db.ammoRestock.goldFloor * 10000
@@ -339,6 +354,7 @@ local function buy(offer, stacks, id)
 			if affordable <= 0 then
 				print(PREFIX .. "not enough gold above your " .. H.db.ammoRestock.goldFloor
 					.. "g floor to buy " .. offer.name .. ".")
+				visitRelease()
 				return
 			end
 			print(PREFIX .. "buying only " .. affordable .. " of " .. stacks
@@ -363,8 +379,11 @@ local function buy(offer, stacks, id)
 	local function finish(reason)
 		local bought = itemCount(offer.itemID) - startCount
 		if bought > 0 then
-			print(PREFIX .. "bought " .. bought .. " " .. offer.name .. " for "
-				.. formatMoney(moneyBefore - GetMoney()) .. ".")
+			local spent = moneyBefore - GetMoney()
+			local v = visitReport()
+			if not (v and pcall(v.Cost, "Bought " .. bought .. " " .. offer.name, spent)) then
+				print(PREFIX .. "bought " .. bought .. " " .. offer.name .. " for " .. formatMoney(spent) .. ".")
+			end
 			loadSoon()
 		else
 			print(PREFIX .. "couldn't buy " .. offer.name .. ".")
@@ -373,6 +392,7 @@ local function buy(offer, stacks, id)
 			print(PREFIX .. "bought " .. done .. " of " .. stacks .. " stacks ("
 				.. (reason or "unknown") .. "). Reopen the vendor to try again.")
 		end
+		visitRelease()
 	end
 
 	local function send()
@@ -433,15 +453,21 @@ local function showChoice(message, offers, stacks, remembered, id)
 		choice.title:SetWidth(320)
 		choice.buttons = {}
 		table.insert(UISpecialFrames, "HuntardAmmoChoice") -- Esc closes it
+		-- Closed without picking a purchase (Esc, Buy nothing, vendor closed):
+		-- Huntard is done at this vendor.
+		choice:SetScript("OnHide", function(self)
+			if not self.buying then visitRelease() end
+		end)
 	end
 
+	choice.buying = false
 	choice.title:SetText(message)
 	local options = {}
 	for _, offer in ipairs(offers) do
 		local label = string.format("Buy %s (%d %s, %s)", offer.name, stacks,
 			stacks == 1 and "stack" or "stacks", formatMoney(stackCost(offer) * stacks))
 		if offer.itemID == remembered then label = label .. " - last used" end
-		options[#options + 1] = { label = label, run = function() buy(offer, stacks, id) end }
+		options[#options + 1] = { label = label, buys = true, run = function() buy(offer, stacks, id) end }
 	end
 	options[#options + 1] = { label = "Buy nothing", run = function() end }
 
@@ -457,6 +483,7 @@ local function showChoice(message, offers, stacks, remembered, id)
 		b:SetPoint("TOP", choice, "TOP", 0, -top - (i - 1) * 28)
 		b:SetText(option.label)
 		b:SetScript("OnClick", function()
+			choice.buying = option.buys or false -- a purchase releases the report itself when done
 			hideChoice()
 			option.run()
 		end)
@@ -522,14 +549,16 @@ local function plan()
 end
 
 local function run(id)
-	if id ~= session or not H.db.ammoRestock.enabled then return end
+	if id ~= session then return end
+	if not H.db.ammoRestock.enabled then visitRelease() return end
 	local p = plan()
-	if p.action == "mismatch" then
-		if p.vendorSellsAmmo then print(PREFIX .. mismatchMessage(p.kind, p.noun)) end
-	elseif p.action == "buy" then
-		buy(p.offer, p.stacks, id)
+	if p.action == "buy" then
+		buy(p.offer, p.stacks, id) -- releases the visit report when done
 	elseif p.action == "ask" then
-		showChoice(p.message, p.offers, p.stacks, p.remembered, id)
+		showChoice(p.message, p.offers, p.stacks, p.remembered, id) -- releases on pick or close
+	else
+		if p.action == "mismatch" and p.vendorSellsAmmo then print(PREFIX .. mismatchMessage(p.kind, p.noun)) end
+		visitRelease()
 	end
 end
 
@@ -615,6 +644,8 @@ function R.Init()
 		elseif event == "MERCHANT_SHOW" then
 			session = session + 1
 			local id = session
+			-- Hold AutoVendor's visit list until the ammo is sorted out.
+			if H.db.ammoRestock.enabled then visitHold() end
 			-- Waits for any selling (AutoVendor's, or yours) to finish first:
 			-- the server drops transactions after many in a row, so buying
 			-- during a big sale lost the ammo purchases (2026-11-29).

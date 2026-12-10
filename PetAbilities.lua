@@ -249,27 +249,52 @@ local function abilityLevel(family, abilityName, rank)
 	end
 end
 
--- Built fresh from the pet you have out (the player's rule, 2026-11-30):
--- what it's missing right now, at the rank you can get, each with your
--- answer to its reminder if you gave one. Other pets' saved answers are
--- kept but not shown. Returns rows, plus a heading (or the reason there's
--- no list).
-local function reminderRows()
-	local family = UnitCreatureFamily("pet")
-	local petLevel = UnitLevel("pet")
-	if not family or not petLevel or petLevel <= 0 then
-		return {}, "No pet out: summon the pet you want to check."
-	end
-	local abilities = FAMILY_ABILITIES[family]
-	local petName = UnitName("pet") or "Your pet"
-	local heading = petName .. " (" .. family .. ", level " .. petLevel .. ")"
-	if not abilities then
-		return {}, heading .. ": Huntard has no ability list for this family yet."
-	end
-	syncWithPet()
+-- ---------------------------------------------------------------------------
+-- Pet memory (the player's ask, 2026-12-07: the list should still help with
+-- the pet stabled). A stabled pet's abilities can't be read, so each time a
+-- pet is out Huntard saves what it knows; the list then shows every pet this
+-- character has had out, as last seen. Stabled pets don't level, so the
+-- saved copy stays right; the ranks you can tame are worked out again from
+-- your level each time the list opens. Saved per character, keyed by pet
+-- name + family (a renamed or abandoned pet stays until you click Forget).
+-- ---------------------------------------------------------------------------
+
+local function roster()
+	H.db.petRoster = H.db.petRoster or {}
+	local char = (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?")
+	H.db.petRoster[char] = H.db.petRoster[char] or {}
+	return H.db.petRoster[char]
+end
+
+local function petKey(name, family) return name .. "|" .. family end
+
+-- Saves the pet that's out. Skipped in combat (tooltip text is secret then,
+-- so ranks would be lost) and when nothing is readable yet (the pet bar
+-- fills in a moment after summoning or logging in).
+local abandoned = {} -- pets abandoned this session, never saved again
+local lastPetKey
+
+local function rememberPet()
+	if InCombatLockdown() then return end
+	local family, level, name = UnitCreatureFamily("pet"), UnitLevel("pet"), UnitName("pet")
+	if not (family and name and level and level > 0) then return end
+	local key = petKey(name, family)
+	if abandoned[key] then return end
 	local knownNames, knownRanks = scanPetActionBar()
+	if not next(knownNames) then return end
+	lastPetKey = key
+	roster()[key] = {
+		name = name, family = family, level = level,
+		known = knownNames, ranks = knownRanks, seen = time(),
+	}
+end
+
+-- One row per ability the pet should have but doesn't, at the rank you can
+-- get, each with your answer to its reminder if you gave one. Answers are
+-- per family + ability, so two bears share them.
+local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent)
 	local rows = {}
-	for _, ability in ipairs(abilities) do
+	for _, ability in ipairs(FAMILY_ABILITIES[family] or {}) do
 		local rank = rankNeeded(ability, petLevel, knownNames, knownRanks)
 		if rank then
 			local key = popupKey(family, ability.name)
@@ -293,12 +318,63 @@ local function reminderRows()
 			rows[#rows + 1] = {
 				key = key, answered = state ~= nil, pending = pending or false,
 				text = ability.name .. " Rank " .. rank .. (level and (" (pet level " .. level .. ")") or "") .. " -- " .. status,
-				family = family, ability = ability.name, rank = rank,
+				family = family, ability = ability.name, rank = rank, current = isCurrent,
 			}
 		end
 	end
-	if #rows == 0 then heading = heading .. ": has everything it can learn right now." end
-	return rows, heading
+	return rows
+end
+
+-- What the pet that's out is missing right now (live, not the saved copy).
+local function currentPetRows()
+	local family, petLevel = UnitCreatureFamily("pet"), UnitLevel("pet")
+	if not (family and petLevel and petLevel > 0 and FAMILY_ABILITIES[family]) then return {} end
+	syncWithPet()
+	local knownNames, knownRanks = scanPetActionBar()
+	return abilityRows(family, petLevel, knownNames, knownRanks, true)
+end
+
+local function addPetSection(entries, heading, family, rows, forgetKey)
+	if not FAMILY_ABILITIES[family] then
+		heading = heading .. ": Huntard has no ability list for this family yet."
+	elseif #rows == 0 then
+		heading = heading .. ": nothing new to learn right now."
+	end
+	entries[#entries + 1] = { header = true, text = heading, forgetKey = forgetKey }
+	for _, row in ipairs(rows) do entries[#entries + 1] = row end
+end
+
+-- The whole list: the pet that's out first (read live), then every other
+-- pet Huntard has seen on this character, as last seen.
+local function listEntries()
+	local entries = {}
+	local family, petLevel, petName = UnitCreatureFamily("pet"), UnitLevel("pet"), UnitName("pet")
+	local currentKey
+	if family and petName and petLevel and petLevel > 0 then
+		currentKey = petKey(petName, family)
+		rememberPet()
+		addPetSection(entries, petName .. " (" .. family .. ", level " .. petLevel .. ") -- out now",
+			family, currentPetRows())
+	end
+
+	local others = {}
+	for key, pet in pairs(roster()) do
+		if key ~= currentKey then others[#others + 1] = { key = key, pet = pet } end
+	end
+	table.sort(others, function(a, b) return a.pet.name < b.pet.name end)
+
+	if not currentKey then
+		entries[#entries + 1] = { header = true, text = #others > 0
+			and "No pet out. Your other pets, as Huntard last saw them:"
+			or "No pet out, and Huntard hasn't seen your pets yet: summon each one once." }
+	end
+	for _, o in ipairs(others) do
+		local p = o.pet
+		addPetSection(entries,
+			p.name .. " (" .. p.family .. ", level " .. p.level .. ") -- not out, last seen " .. date("%b %d", p.seen),
+			p.family, abilityRows(p.family, p.level, p.known or {}, p.ranks or {}, false), o.key)
+	end
+	return entries
 end
 
 local refreshList
@@ -355,21 +431,22 @@ end
 
 refreshList = function()
 	if not listFrame then return end
-	local rows, heading = reminderRows()
+	local entries = listEntries()
+	local rows = {}
+	for _, e in ipairs(entries) do if not e.header then rows[#rows + 1] = e end end
 	listFrame.rowsShown = rows
-	listFrame.heading:SetText(heading)
-	local ROW_H, TOP = 26, 66
-	for i, row in ipairs(rows) do
+	local ROW_H, TOP = 26, 40
+	for i, row in ipairs(entries) do
 		local r = listFrame.rows[i]
 		if not r then
 			r = CreateFrame("Frame", nil, listFrame)
 			r:SetSize(LIST_W - 32, ROW_H)
 			r.text = r:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 			r.text:SetPoint("LEFT", 0, 0)
-			r.text:SetWidth(LIST_W - 32 - 290)
 			r.text:SetJustifyH("LEFT")
 			-- Right side: [Info] then either [Remind Me][Don't Remind Me]
 			-- (needs an answer) or [Undo] (answered). Info stays in one column.
+			-- A pet's heading line has only [Forget], for pets that aren't out.
 			r.dont = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
 			r.dont:SetSize(124, 22)
 			r.dont:SetPoint("RIGHT", 0, 0)
@@ -387,28 +464,47 @@ refreshList = function()
 			r.info:SetPoint("RIGHT", r.remind, "LEFT", -6, 0)
 			r.info:SetText("Info")
 			H.PetAbilities.MakeInfoToggle(r.info)
+			r.forget = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
+			r.forget:SetSize(70, 22)
+			r.forget:SetPoint("RIGHT", 0, 0)
+			r.forget:SetText("Forget")
 			listFrame.rows[i] = r
 		end
 		r:ClearAllPoints()
 		r:SetPoint("TOPLEFT", listFrame, "TOPLEFT", 16, -TOP - (i - 1) * ROW_H)
-		r.text:SetText(row.text)
-		r.remind:SetScript("OnClick", function() answer(row.key, row.rank, false); refreshList() end)
-		r.dont:SetScript("OnClick", function() answer(row.key, row.rank, true); refreshList() end)
-		r.remind:SetShown(row.pending)
-		r.dont:SetShown(row.pending)
-		r.button:SetScript("OnClick", function() undo(row.key) end)
-		r.button:SetShown(not row.pending)
-		r.button:SetEnabled(row.answered)
-		if r.info.row and r.info.row.key ~= row.key and GameTooltip:IsOwned(r.info) then GameTooltip:Hide() end
-		r.info.row = row
+		if row.header then
+			r.text:SetWidth(LIST_W - 32 - 80)
+			r.text:SetText("|cffffd100" .. row.text .. "|r")
+			r.remind:Hide(); r.dont:Hide(); r.button:Hide(); r.info:Hide()
+			r.info.row = nil
+			r.forget:SetShown(row.forgetKey ~= nil)
+			r.forget:SetScript("OnClick", function()
+				roster()[row.forgetKey] = nil
+				refreshList()
+			end)
+		else
+			r.text:SetWidth(LIST_W - 32 - 290)
+			r.text:SetText("    " .. row.text)
+			r.forget:Hide()
+			r.info:Show()
+			r.remind:SetScript("OnClick", function() answer(row.key, row.rank, false); refreshList() end)
+			r.dont:SetScript("OnClick", function() answer(row.key, row.rank, true); refreshList() end)
+			r.remind:SetShown(row.pending)
+			r.dont:SetShown(row.pending)
+			r.button:SetScript("OnClick", function() undo(row.key) end)
+			r.button:SetShown(not row.pending)
+			r.button:SetEnabled(row.answered)
+			if r.info.row and r.info.row.key ~= row.key and GameTooltip:IsOwned(r.info) then GameTooltip:Hide() end
+			r.info.row = row
+		end
 		r:Show()
 	end
-	for i = #rows + 1, #listFrame.rows do listFrame.rows[i]:Hide() end
+	for i = #entries + 1, #listFrame.rows do listFrame.rows[i]:Hide() end
 
 	local anyAnswered = false
 	for _, row in ipairs(rows) do if row.answered then anyAnswered = true end end
 	listFrame.undoAll:SetEnabled(anyAnswered)
-	local height = TOP + #rows * ROW_H + 50
+	local height = TOP + #entries * ROW_H + 50
 	listFrame:SetSize(LIST_W, height)
 end
 
@@ -429,17 +525,13 @@ function H.PetAbilities.ShowReminderList()
 		local title = listFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 		title:SetPoint("TOP", 0, -12)
 		title:SetText("Huntard: pet ability reminders")
-		listFrame.heading = listFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		listFrame.heading:SetPoint("TOPLEFT", 16, -40)
-		listFrame.heading:SetWidth(LIST_W - 32)
-		listFrame.heading:SetJustifyH("LEFT")
 		listFrame.rows = {}
 		listFrame.undoAll = CreateFrame("Button", nil, listFrame, "UIPanelButtonTemplate")
 		listFrame.undoAll:SetSize(100, 22)
 		listFrame.undoAll:SetPoint("BOTTOMLEFT", 16, 12)
 		listFrame.undoAll:SetText("Undo All")
 		listFrame.undoAll:SetScript("OnClick", function()
-			-- Only the rows shown (the pet you have out); other pets' answers stay.
+			-- Only the rows shown (your pets' families); other answers stay.
 			local state = dbState()
 			for _, row in ipairs(listFrame.rowsShown or {}) do state[row.key] = nil end
 			refreshList()
@@ -451,11 +543,12 @@ function H.PetAbilities.ShowReminderList()
 		close:SetScript("OnClick", function() listFrame:Hide() end)
 		table.insert(UISpecialFrames, "HuntardPetReminderList") -- Esc closes it
 		listFrame:SetScript("OnShow", refreshList)
-		-- Closing without answering counts as "Remind Me" (snoozed 24h),
-		-- so the window doesn't pop up again on every login or level.
+		-- Closing without answering counts as "Remind Me" (snoozed 24h) for
+		-- the pet that's out, so the window doesn't pop up again on every
+		-- login or level. Pets that aren't out are left as they are.
 		listFrame:SetScript("OnHide", function()
 			for _, row in ipairs(listFrame.rowsShown or {}) do
-				if row.pending then answer(row.key, row.rank, false) end
+				if row.pending and row.current then answer(row.key, row.rank, false) end
 			end
 		end)
 	end
@@ -466,8 +559,8 @@ end
 -- The automatic check (pet level-up, login): if anything needs an answer,
 -- open the same window /huntard petlist shows.
 checkPet = function()
-	local rows = reminderRows()
-	for _, row in ipairs(rows) do
+	rememberPet()
+	for _, row in ipairs(currentPetRows()) do
 		if row.pending then
 			if listFrame and listFrame:IsShown() then refreshList() else H.PetAbilities.ShowReminderList() end
 			return
@@ -524,6 +617,134 @@ function H.PetAbilities.Init()
 			end
 		end
 	end)
+
+	-- Pet memory: save the pet a moment after it's summoned, after it learns
+	-- something (its bar changes), and after combat. The wait lets the pet
+	-- bar fill in, and a burst of events saves only once.
+	local memory = CreateFrame("Frame")
+	memory:RegisterUnitEvent("UNIT_PET", "player")
+	memory:RegisterEvent("PET_BAR_UPDATE")
+	memory:RegisterEvent("PLAYER_REGEN_ENABLED")
+	local saveQueued = false
+	memory:SetScript("OnEvent", function()
+		if saveQueued then return end
+		saveQueued = true
+		C_Timer.After(2, function()
+			saveQueued = false
+			rememberPet()
+		end)
+	end)
+
+	-- Abandoning a pet (the game's Abandon Pet confirmation calls
+	-- PetAbandon) drops it from the list. Hooked after the call, while the
+	-- pet is usually still readable; if not, the last pet saved is the one.
+	if type(PetAbandon) == "function" then
+		hooksecurefunc("PetAbandon", function()
+			local family, name = UnitCreatureFamily("pet"), UnitName("pet")
+			local key = (family and name) and petKey(name, family) or lastPetKey
+			if not key then return end
+			abandoned[key] = true
+			roster()[key] = nil
+			if listFrame and listFrame:IsShown() then refreshList() end
+		end)
+	end
+end
+
+-- /huntard stabledebug -- what this client tells addons about the stable,
+-- to check before Huntard trusts it (e.g. dropping pets you no longer own,
+-- or reading a stabled pet's abilities without summoning it). Open the
+-- stable master's window first: the data may only be there while it's open.
+function H.PetAbilities.StableDebug()
+	local lines = {}
+	local function add(s) lines[#lines + 1] = s end
+	local function show(v, depth)
+		if type(v) ~= "table" then return tostring(v) end
+		if depth > 2 then return "{...}" end
+		local parts = {}
+		for k, val in pairs(v) do parts[#parts + 1] = tostring(k) .. "=" .. show(val, depth + 1) end
+		table.sort(parts)
+		return "{" .. table.concat(parts, ", ") .. "}"
+	end
+	local function spellName(id)
+		local ok, n, sub = pcall(function()
+			local name, rank
+			if C_Spell and C_Spell.GetSpellName then name = C_Spell.GetSpellName(id) else name = (GetSpellInfo(id)) end
+			if C_Spell and C_Spell.GetSpellSubtext then rank = C_Spell.GetSpellSubtext(id)
+			elseif GetSpellSubtext then rank = GetSpellSubtext(id) end
+			return name, rank
+		end)
+		if not ok then return "?" end
+		return tostring(n) .. ((sub and sub ~= "") and (" (" .. sub .. ")") or "")
+	end
+	-- Spell ID lists (petAbilities, specAbilities, abilities), by name and rank,
+	-- in slot order.
+	local function addSpellList(label, list)
+		if type(list) ~= "table" then return end
+		local idx = {}
+		for k in pairs(list) do idx[#idx + 1] = k end
+		table.sort(idx, function(a, b) return tostring(a) < tostring(b) end)
+		if type(idx[1]) == "number" then table.sort(idx) end
+		add("    " .. label .. " (" .. #idx .. "):")
+		for _, k in ipairs(idx) do add("      " .. tostring(list[k]) .. " = " .. spellName(list[k])) end
+	end
+	for _, fn in ipairs({ "GetActivePetList", "GetStabledPetList" }) do
+		if C_StableInfo and C_StableInfo[fn] then
+			local ok, list = pcall(C_StableInfo[fn])
+			if ok and type(list) == "table" then
+				add(fn .. "(): " .. #list .. " pet(s)")
+				for _, p in ipairs(list) do
+					add("  " .. tostring(p.name) .. " (" .. tostring(p.familyName) .. ", level " .. tostring(p.level)
+						.. ") petNumber=" .. tostring(p.petNumber) .. " slotID=" .. tostring(p.slotID))
+				end
+			else
+				add(fn .. "(): " .. (ok and tostring(list) or ("error " .. tostring(list))))
+			end
+		end
+	end
+
+	add("stable window open: " .. tostring(PetStableFrame and PetStableFrame:IsShown()))
+	add("C_StableInfo: " .. tostring(C_StableInfo ~= nil) .. ", GetStablePetInfo (old): " .. tostring(GetStablePetInfo ~= nil))
+	if C_StableInfo then
+		local fns = {}
+		for k, v in pairs(C_StableInfo) do if type(v) == "function" then fns[#fns + 1] = k end end
+		table.sort(fns)
+		add("C_StableInfo functions: " .. table.concat(fns, ", "))
+	end
+	for _, fn in ipairs({ "GetNumStableSlots", "GetNumStablePets" }) do
+		local f = _G[fn] or (C_StableInfo and C_StableInfo[fn])
+		if f then
+			local ok, a, b = pcall(f)
+			add(fn .. "(): " .. tostring(ok and a) .. " " .. tostring(ok and b or ""))
+		end
+	end
+	add("")
+	for i = 0, 25 do
+		if C_StableInfo and C_StableInfo.GetStablePetInfo then
+			local ok, info = pcall(C_StableInfo.GetStablePetInfo, i)
+			if ok and info then
+				add("C_StableInfo slot " .. i .. ": " .. show(info, 0))
+				if type(info) == "table" then
+					addSpellList("petAbilities", info.petAbilities)
+					addSpellList("specAbilities", info.specAbilities)
+					addSpellList("abilities", info.abilities)
+				end
+			elseif not ok then
+				add("C_StableInfo slot " .. i .. ": error " .. tostring(info))
+			end
+		end
+		if GetStablePetInfo then
+			local ok, a, b, c, d, e = pcall(GetStablePetInfo, i)
+			if ok and (a or b) then
+				add("GetStablePetInfo(" .. i .. "): " .. table.concat({ tostring(a), tostring(b), tostring(c), tostring(d), tostring(e) }, " | "))
+			end
+		end
+	end
+	add("")
+	add("Huntard's saved pets on this character:")
+	for key, p in pairs(roster()) do
+		add("  " .. key .. " level " .. tostring(p.level) .. ", last seen " .. date("%c", p.seen or 0))
+	end
+	H.ShowCopyableText("Huntard stable debug", table.concat(lines, "\n"))
 end
 
 -- /huntard petdebug -- dumps exactly what's readable about the active pet's
@@ -568,4 +789,174 @@ function H.PetAbilities.Debug()
 	end
 
 	H.ShowCopyableText("Huntard pet ability debug", table.concat(lines, "\n"))
+end
+-- ---------------------------------------------------------------------------
+-- Growl in dungeons. In a group dungeon the tank holds aggro, so your pet's
+-- Growl should be off; out in the world you want it back on. A plain alert
+-- in the alert row, once each way (you flip Growl yourself):
+--   entering a group dungeon with Growl on   -> Growl icon, "OFF"
+--   leaving the dungeon alive with Growl off -> greyed Growl icon, "ON"
+-- Each shows for 5 seconds, then fades. Dying and running back as a ghost
+-- counts as the same visit (no alert either way), and so do /reload and
+-- logging in. Nothing out in the world.
+-- ---------------------------------------------------------------------------
+H.GrowlAlert = H.GrowlAlert or {}
+local G = H.GrowlAlert
+
+local GROWL_SPELL = 2649 -- Growl rank 1; only used for its (localized) name
+local SHOW_FOR = 5       -- seconds at full strength
+local FADE_FOR = 1       -- then fades out over this long
+
+local alert -- { mode = "off"|"on", texture, shownAt } while showing
+
+local function growlName()
+	local n = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(GROWL_SPELL)
+	if not n and _G.GetSpellInfo then n = _G.GetSpellInfo(GROWL_SPELL) end
+	return n or "Growl"
+end
+
+local function isSecret(v)
+	return _G.issecretvalue and _G.issecretvalue(v)
+end
+
+-- Growl on the pet bar: slot, icon, autocast allowed, autocast on (nil when
+-- there's no pet, no Growl, or the game won't say).
+local function findGrowl()
+	if not UnitExists("pet") then return nil end
+	local want = growlName()
+	for i = 1, (NUM_PET_ACTION_SLOTS or 10) do
+		local ok, name, texture, isToken, _, allowed, enabled = pcall(GetPetActionInfo, i)
+		if ok and name and not isSecret(name) then
+			if isToken then name = _G[name] or name end
+			if name == want then
+				if isSecret(allowed) or isSecret(enabled) then return i, texture, nil, nil end
+				return i, texture, allowed, enabled
+			end
+		end
+	end
+end
+
+-- mode "off": Growl is on, say turn it off. mode "on": the reverse.
+-- force: show it even if Growl is already the way the alert asks (the test).
+function G.Show(mode, force)
+	local slot, texture, allowed, enabled = findGrowl()
+	if not slot then return false, "no pet with Growl on its bar" end
+	if not force then
+		if allowed == nil or enabled == nil then return false, "Growl's autocast can't be read" end
+		if not allowed then return false, "Growl can't autocast" end
+		if mode == "off" and not enabled then return false, "Growl is already off" end
+		if mode == "on" and enabled then return false, "Growl is already on" end
+	end
+	alert = { mode = mode, texture = texture, shownAt = GetTime() }
+	return true
+end
+
+-- AlertCluster provider.
+function G.GetStatus()
+	if not alert then return nil end
+	local age = GetTime() - alert.shownAt
+	if age >= SHOW_FOR + FADE_FOR then
+		alert = nil
+		return nil
+	end
+	local off = alert.mode == "off"
+	return {
+		texture = alert.texture,
+		label = off and "OFF" or "ON",
+		desaturate = not off,
+		alpha = age > SHOW_FOR and (1 - (age - SHOW_FOR) / FADE_FOR) or 1,
+		tooltip = off and "In a dungeon: turn your pet's Growl off (the tank holds aggro)."
+			or "Out of the dungeon: turn your pet's Growl back on.",
+	}
+end
+
+local function inGroupDungeon()
+	local inInstance, kind = IsInInstance()
+	return inInstance and (kind == "party" or kind == "raid")
+end
+
+-- The last few loading-screen decisions, for /huntard growltest (kept across
+-- reloads, so you can check after the fact why an alert did or didn't show).
+local function logDecision(text)
+	local s = H.db.growl
+	s.log = s.log or {}
+	local inInstance, kind = IsInInstance()
+	local name = GetInstanceInfo()
+	table.insert(s.log, 1, string.format("%s  %s  [instance=%s type=%s name=%s group=%s dead=%s]",
+		date("%m-%d %H:%M:%S"), text, tostring(inInstance), tostring(kind), tostring(name),
+		tostring(IsInGroup()), tostring(UnitIsDeadOrGhost("player"))))
+	while #s.log > 12 do table.remove(s.log) end
+end
+
+local function show(mode)
+	local ok, why = G.Show(mode)
+	return ok and ("showed \"" .. mode:upper() .. "\" alert") or ("no \"" .. mode:upper() .. "\" alert: " .. tostring(why))
+end
+
+-- Each loading screen: did we just walk in, or just walk out?
+local function onWorld(isLogin, isReload)
+	local s = H.db.growl
+	local how = isLogin and " (login)" or isReload and " (reload)" or ""
+	if inGroupDungeon() then
+		local here = GetInstanceInfo()
+		local same = s.dungeon == here -- ghost run back, /reload, relog
+		s.dungeon = here
+		if same then return logDecision("in dungeon, same visit" .. how .. ": no alert") end
+		if isLogin or isReload then return logDecision("in dungeon" .. how .. ": no alert") end
+		if not s.enabled then return logDecision("entered dungeon: alerts switched off") end
+		if not IsInGroup() then return logDecision("entered dungeon solo: no alert") end
+		logDecision("entered dungeon: " .. show("off"))
+	else
+		if not s.dungeon then return logDecision("outside, no dungeon visit remembered" .. how) end
+		if UnitIsDeadOrGhost("player") then return logDecision("outside as a ghost: visit continues") end
+		s.dungeon = nil
+		if isLogin or isReload then return logDecision("outside" .. how .. ": visit over, no alert") end
+		if not s.enabled then return logDecision("left dungeon: alerts switched off") end
+		logDecision("left dungeon: " .. show("on"))
+	end
+end
+
+function G.Init()
+	local ev = CreateFrame("Frame")
+	ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+	ev:RegisterEvent("PLAYER_UNGHOST")
+	ev:SetScript("OnEvent", function(_, event, isLogin, isReload)
+		if event == "PLAYER_ENTERING_WORLD" then
+			-- the pet bar fills in a moment after a loading screen
+			C_Timer.After(3, function() pcall(onWorld, isLogin, isReload) end)
+		elseif event == "PLAYER_UNGHOST" then
+			-- Came back to life outside the dungeon (spirit healer) instead
+			-- of running back in: that visit is over.
+			C_Timer.After(5, function()
+				if H.db.growl.dungeon and not inGroupDungeon() and not UnitIsDeadOrGhost("player") then
+					pcall(onWorld, false, false)
+				end
+			end)
+		end
+	end)
+end
+
+-- /huntard growltest: shows the alert right now (whichever fits Growl's
+-- current state) and what the game says about Growl.
+function G.Test()
+	local lines = { "Huntard Growl test " .. date("%Y-%m-%d %H:%M") }
+	local function add(s) lines[#lines + 1] = s end
+	add("Growl's name here: " .. tostring(growlName()))
+	add("pet: " .. tostring(UnitExists("pet")))
+	local slot, texture, allowed, enabled = findGrowl()
+	add("Growl on pet bar: slot " .. tostring(slot) .. ", icon " .. tostring(texture))
+	add("autocast allowed: " .. tostring(allowed) .. ", autocast on: " .. tostring(enabled))
+	local inInstance, kind = IsInInstance()
+	add("in instance: " .. tostring(inInstance) .. " (" .. tostring(kind) .. "), in group: " .. tostring(IsInGroup()))
+	add("remembered dungeon visit: " .. tostring(H.db.growl.dungeon) .. ", alerts on: " .. tostring(H.db.growl.enabled))
+	add("")
+	add("Last loading screens (newest first):")
+	for _, line in ipairs(H.db.growl.log or {}) do add("  " .. line) end
+	if not (H.db.growl.log and H.db.growl.log[1]) then add("  (none yet)") end
+	local mode = enabled and "off" or "on"
+	local ok, why = G.Show(mode, true)
+	add("")
+	add(ok and ("Showing the \"" .. mode:upper() .. "\" alert now, for 5 seconds.")
+		or ("Couldn't show the alert: " .. tostring(why)))
+	H.ShowCopyableText("Huntard Growl test", table.concat(lines, "\n"))
 end

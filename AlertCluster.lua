@@ -33,6 +33,8 @@ local GAP = 10 -- pixels between adjacent icons at scale 1.0
 --   any icon status may add badge = "2" -- notification badge (gold ring), top-right corner
 --   any icon status may add bar = { value, max, text } -- thin bar under the icon
 --   any icon status may add clock = cooldownFrame -- the provider's own Cooldown frame over the icon
+--   any icon status may add desaturate = true -- greyed icon
+--   any status may add alpha = 0..1 -- see-through (fading out)
 --   { texture = ..., countdown = secondsRemaining, cooldownWindow = windowSeconds } -- icon + countdown + swipe
 --   { text = "...", textColor = {r,g,b} } -- plain text, no icon
 --   { portrait = "unit", slash = true } -- that unit's own 3D portrait, optionally with a red diagonal slash over it
@@ -44,6 +46,7 @@ local PROVIDERS = {
 	function() return H.PetHealth and H.PetHealth.GetHappinessStatus and H.PetHealth.GetHappinessStatus() end,
 	function() return H.PetHealth and H.PetHealth.GetDisplayStatus and H.PetHealth.GetDisplayStatus() end,
 	function() return H.HawkCounter and H.HawkCounter.GetStatus and H.HawkCounter.GetStatus() end,
+	function() return H.GrowlAlert and H.GrowlAlert.GetStatus and H.GrowlAlert.GetStatus() end,
 }
 
 local anchor
@@ -165,6 +168,7 @@ clockStash:Hide()
 
 local function applySlot(f, status, size)
 	f:SetSize(size, size)
+	f:SetAlpha(status.alpha or 1) -- fading alerts (Growl)
 
 	-- Only clickable while the frame is locked, so it never blocks dragging
 	-- the anchor underneath it.
@@ -272,6 +276,7 @@ local function applySlot(f, status, size)
 		f.icon:ClearAllPoints()
 		f.icon:SetAllPoints()
 		f.icon:SetTexCoord(0.1, 0.9, 0.1, 0.9) -- portraits render with a lot of empty margin -- crop in a bit, same trick unit frames use
+		f.icon:SetDesaturated(false)
 		pcall(SetPortraitTexture, f.icon, status.portrait)
 		f.icon:Show()
 	else
@@ -279,6 +284,7 @@ local function applySlot(f, status, size)
 		f.icon:SetAllPoints()
 		f.icon:SetTexCoord(0, 1, 0, 1)
 		f.icon:SetTexture(status.texture)
+		f.icon:SetDesaturated(status.desaturate and true or false)
 		f.icon:Show()
 	end
 

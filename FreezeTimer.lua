@@ -1,5 +1,5 @@
 -- Huntard: FreezeTimer.lua
--- The end of your Freezing Trap's freeze (last 1-10 seconds, the /huntard slider, default 3): the trap icon with a
+-- Your Freezing Trap's freeze (the whole freeze by default, or its last 1-10 seconds -- the /huntard slider): the trap icon with a
 -- countdown, in the alert cluster's row like the Serpent Sting
 -- countdown. It goes the moment the freeze ends -- ran out, or broken early.
 --
@@ -63,6 +63,10 @@ local PLATE_CVARS = {
 	nameplateSelectedAlpha = "0",
 	nameplateNotSelectedAlpha = "0",
 	nameplateOccludedAlphaMult = "0",
+	-- Keeps the plate of a mob that's in combat with you or your group when
+	-- it goes off screen (found with /huntard platesettings, 2026-12-07), so
+	-- a frozen mob behind the camera keeps its countdown.
+	nameplateShowOffscreen = "1",
 }
 local getCVar = (C_CVar and C_CVar.GetCVar) or _G.GetCVar
 local setCVar = (C_CVar and C_CVar.SetCVar) or _G.SetCVar
@@ -84,12 +88,22 @@ local function scale() return H.db.alertCluster.scale end
 -- ---------------------------------------------------------------------------
 
 -- Seconds before the freeze ends that the countdown shows: the /huntard
--- slider (1-10, default 3).
-local function window()
+-- slider, 1-10, or its last step WHOLE = the whole freeze (the default,
+-- the player's call 2026-12-07). The whole freeze needs no durations: the
+-- game writes the real time left, so rank 1 counts from 10, rank 2 from 15,
+-- and any longer rank from its own length. WHOLE_SECONDS is just "longer
+-- than any freeze" for the formatter's cut-off.
+local WHOLE, WHOLE_SECONDS = 11, 600
+F.WHOLE = WHOLE
+local function setting()
 	local w = H.db and H.db.freezeTimer and H.db.freezeTimer.window
 	return type(w) == "number" and w or SHOW_FROM
 end
-F.GetWindow = window
+local function window()
+	local w = setting()
+	return w >= WHOLE and WHOLE_SECONDS or w
+end
+F.GetWindow = setting
 
 -- One formatter per kind and window, made once: "num" prints the whole
 -- seconds left (rounded up), "icon" prints the trap icon at the font's own
@@ -264,7 +278,7 @@ local function applyAll()
 end
 
 function F.SetWindow(seconds)
-	H.db.freezeTimer.window = math.max(1, math.min(10, math.floor(seconds + 0.5)))
+	H.db.freezeTimer.window = math.max(1, math.min(WHOLE, math.floor(seconds + 0.5)))
 	applyAll() -- the new window reaches the game's frames now, or when the fight ends
 	return H.db.freezeTimer.window
 end
@@ -391,7 +405,8 @@ function F.Preview()
 		end)
 	end
 	styleText(demo.text, "num")
-	demo.endAt = GetTime() + window()
+	-- Whole freeze: the last trap you laid's length (10 until one is seen).
+	demo.endAt = GetTime() + (setting() >= WHOLE and trapDuration or window())
 	demo:Show()
 end
 
@@ -450,6 +465,12 @@ local function applyPlates(want)
 			cfg().savedPlateCVars = saved
 		end
 		for name, value in pairs(PLATE_CVARS) do
+			-- A setting added in a later version (nameplateShowOffscreen): save
+			-- your value now, so turning this off still puts it back.
+			if saved[name] == nil then
+				local ok, v = pcall(getCVar, name)
+				if ok and v ~= nil and not (_G.issecretvalue and _G.issecretvalue(v)) then saved[name] = v end
+			end
 			if saved[name] ~= nil then setOwn(name, value) end
 		end
 		ownChangeAt = GetTime()
@@ -504,6 +525,80 @@ function F.SetAnySource(on)
 	return cfg().anySource
 end
 
+-- /huntard platesettings -- every nameplate setting this client has, with its
+-- value, default and the game's own description. Looking for one that keeps a
+-- nameplate (and so the freeze countdown) for a mob that's gone off screen.
+function F.PlateSettingsDump()
+	-- Every piece goes through S: a hidden (secret) value joined into the
+	-- text would hide the whole text (the first try showed an empty window),
+	-- and a "|" would start a formatting code, so it's doubled.
+	local function isSecret(v) return _G.issecretvalue and _G.issecretvalue(v) or false end
+	local function S(v)
+		if isSecret(v) then return "<secret>" end
+		-- Plain text only: anything outside printable ASCII becomes "?" (one
+		-- bad byte can blank a whole text box; second try was blank too).
+		return (tostring(v):gsub("[^\32-\126]", "?"):gsub("|", "||"))
+	end
+	local lines = { "Nameplate settings on this client (the list ends with a nameplate count):", "" }
+	local hidden = 0
+	local function add(s)
+		if isSecret(s) then hidden = hidden + 1; return end
+		lines[#lines + 1] = s
+	end
+	local getDefault = C_CVar and C_CVar.GetCVarDefault
+
+	local all
+	local ok, list = pcall(function()
+		if C_Console and C_Console.GetAllCommands then return C_Console.GetAllCommands() end
+		return _G.ConsoleGetAllCommands and _G.ConsoleGetAllCommands()
+	end)
+	if ok and type(list) == "table" then all = list end
+	if not all then
+		add("This client won't list its settings (C_Console.GetAllCommands missing or refused: " .. S(list) .. ").")
+	else
+		local found = {}
+		for _, c in ipairs(all) do
+			local name = type(c) == "table" and c.command
+			if type(name) == "string" and not isSecret(name) then
+				local lower = name:lower()
+				if lower:find("nameplate") or lower:find("plate") or lower:find("clamp") or lower:find("offscreen") then
+					found[#found + 1] = c
+				end
+			end
+		end
+		table.sort(found, function(a, b) return a.command:lower() < b.command:lower() end)
+		add(#found .. " matching settings (of " .. #all .. " in total):")
+		add("")
+		for _, c in ipairs(found) do
+			local okV, value = pcall(getCVar, c.command)
+			local okD, default = pcall(function() return getDefault and getDefault(c.command) end)
+			add(S(c.command) .. " = " .. (okV and S(value) or "?") .. "   (default " .. (okD and S(default) or "?")
+				.. ", type " .. S(c.commandType) .. ")")
+			if type(c.help) == "string" and not isSecret(c.help) and c.help ~= "" then add("    " .. S(c.help)) end
+		end
+	end
+
+	add("")
+	if C_NamePlate then
+		local fns = {}
+		for k, v in pairs(C_NamePlate) do if type(v) == "function" then fns[#fns + 1] = k end end
+		table.sort(fns)
+		add("C_NamePlate functions: " .. table.concat(fns, ", "))
+	end
+	local n = 0
+	for i = 1, 40 do
+		local okE, e = pcall(UnitExists, "nameplate" .. i)
+		if okE and not (_G.issecretvalue and _G.issecretvalue(e)) and e then n = n + 1 end
+	end
+	add("nameplate units right now: " .. n)
+	if hidden > 0 then add("(" .. hidden .. " lines left out: the game hides them from addons)") end
+	local text = table.concat(lines, "\n")
+	-- A summary in chat too, so a blank window still tells us something.
+	print("|cff33ff99Huntard|r platesettings: " .. #lines .. " lines, " .. #text .. " characters, "
+		.. hidden .. " hidden; settings listed by the game: " .. (all and #all or "none"))
+	H.ShowCopyableText("Huntard nameplate settings", text)
+end
+
 function F.StatusText()
 	if broken then return "not available: " .. broken end
 	if not cfg().enabled then return "off" end
@@ -522,18 +617,36 @@ function F.StatusText()
 	if cfg().hiddenPlates then
 		local ok, show = pcall(getCVar, "nameplateShowEnemies")
 		local ok2, alpha = pcall(getCVar, "nameplateMaxAlpha")
-		plates = string.format("hidden nameplates on (enemy plates=%s, max alpha=%s)",
-			ok and tostring(show) or "?", ok2 and tostring(alpha) or "?")
+		local ok3, offscreen = pcall(getCVar, "nameplateShowOffscreen")
+		plates = string.format("hidden nameplates on (enemy plates=%s, max alpha=%s, off-screen plates=%s)",
+			ok and tostring(show) or "?", ok2 and tostring(alpha) or "?", ok3 and tostring(offscreen) or "?")
 	end
-	return string.format("on, watching %d units (%d frames made)%s%s, %s, warns for the last %ds; showing-check answers: %d plain, %d secret",
+	return string.format("on, watching %d units (%d frames made)%s%s, %s, counts down %s (trap lasts %ds); "
+		.. "showing-check answers: %d plain, %d secret",
 		n, built, notes,
 		cfg().anySource and ", showing ANY hunter's Freezing Trap" or ", your own Freezing Trap only", plates,
-		window(), F.diag.plain, F.diag.secret)
+		setting() >= WHOLE and "the whole freeze" or ("the last " .. window() .. "s"), trapDuration,
+		F.diag.plain, F.diag.secret)
 end
 
 -- ---------------------------------------------------------------------------
 -- Init
 -- ---------------------------------------------------------------------------
+
+-- How long a trap's freeze lasts: read from the spell's own text ("... for up
+-- to 15 sec"), so a new or longer rank is right without an update; else the
+-- known ranks; else nil (keep the last one).
+local function durationOf(spellId)
+	local ok, text = pcall(function()
+		if C_Spell and C_Spell.GetSpellDescription then return C_Spell.GetSpellDescription(spellId) end
+		return _G.GetSpellDescription and _G.GetSpellDescription(spellId)
+	end)
+	if ok and type(text) == "string" and not (_G.issecretvalue and _G.issecretvalue(text)) then
+		local secs = tonumber(text:match("up to (%d+) sec") or text:match("(%d+) sec"))
+		if secs and secs > 0 and secs <= 60 then return secs end
+	end
+	return TRAP_DURATIONS[spellId]
+end
 
 local function isTrap(spellId)
 	local name
@@ -545,9 +658,25 @@ local function isTrap(spellId)
 end
 
 function F.Init()
+	-- Once: the whole freeze became the default (1.3.2), replacing the old
+	-- default of the last 3 seconds. Moving the slider after that sticks.
+	if not cfg().wholeDefault then
+		cfg().wholeDefault = true
+		cfg().window = WHOLE
+	end
+
 	holder = CreateFrame("Frame", "HuntardFreezeHolder", UIParent)
 	holder:SetFrameStrata("MEDIUM")
 	sizeHolder()
+	-- Your highest Freezing Trap rank's length, for the preview before your
+	-- first trap of the session.
+	pcall(function()
+		local info = C_Spell and C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(TRAP_NAME)
+		local id = info and info.spellID
+		if id and not (_G.issecretvalue and _G.issecretvalue(id)) then
+			trapDuration = durationOf(id) or trapDuration
+		end
+	end)
 
 	local ev = CreateFrame("Frame")
 	for _, e in ipairs({ "PLAYER_REGEN_ENABLED", "PLAYER_TARGET_CHANGED", "PLAYER_FOCUS_CHANGED",
@@ -570,15 +699,18 @@ function F.Init()
 			if isTrap(spellId) then
 				armedUntil = GetTime() + ARMED_FOR
 				if not (_G.issecretvalue and _G.issecretvalue(spellId)) then
-					trapDuration = TRAP_DURATIONS[spellId] or trapDuration
+					trapDuration = durationOf(spellId) or trapDuration
 				end
 			end
 		elseif event == "PLAYER_TARGET_CHANGED" then
+
 			refresh("target"); refresh("targettarget")
 		elseif event == "PLAYER_FOCUS_CHANGED" then
+
 			refresh("focus")
 		elseif event == "UNIT_TARGET" then
 			if type(unit) == "string" and not (_G.issecretvalue and _G.issecretvalue(unit)) then
+
 				refresh(unit .. "target")
 			end
 		elseif event == "NAME_PLATE_UNIT_ADDED" or event == "NAME_PLATE_UNIT_REMOVED" then
@@ -596,6 +728,7 @@ function F.Init()
 	-- frozen unit that dies isn't always passed on in combat).
 	local tick = 0
 	C_Timer.NewTicker(POLL, function()
+
 		if GetTime() > armedUntil or not cfg().enabled or broken then return end
 		tick = tick + 1
 		for _, u in ipairs(INDIRECT) do refresh(u) end

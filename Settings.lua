@@ -7,7 +7,7 @@
 local H = Huntard
 H.Settings = H.Settings or {}
 
-local WIDTH, HEIGHT = 420, 926
+local WIDTH, HEIGHT = 420, 976
 local PAD = 20
 local SYNC_INTERVAL = 0.5
 
@@ -221,11 +221,21 @@ local function buildContent(page)
 	makeCheckbox(page, -772, "Hidden nameplates while yours are off (sees untargeted mobs)",
 		function() return H.db.freezeTimer.hiddenPlates end,
 		function(checked) H.FreezeTimer.SetHiddenPlates(checked) end)
-	makeSlider(page, -802, "Count down the last", 1, 10,
-		H.FreezeTimer.GetWindow, H.FreezeTimer.SetWindow, describeSeconds)
+	-- The last step is the whole freeze, however long your rank lasts.
+	makeSlider(page, -802, "Count down", 1, H.FreezeTimer.WHOLE,
+		H.FreezeTimer.GetWindow, H.FreezeTimer.SetWindow,
+		function(s)
+			if s >= H.FreezeTimer.WHOLE then return "the whole freeze" end
+			return "the last " .. describeSeconds(s)
+		end)
 
-	makeHeader(page, -850, "Layout")
-	makeCheckbox(page, -872, "Lock positions",
+	makeHeader(page, -850, "Growl in Dungeons")
+	makeCheckbox(page, -870, "Growl alert when entering and leaving dungeons",
+		function() return H.db.growl.enabled end,
+		function(checked) H.db.growl.enabled = checked end)
+
+	makeHeader(page, -900, "Layout")
+	makeCheckbox(page, -922, "Lock positions",
 		function() return H.db.locked end,
 		function(checked)
 			H.db.locked = checked
@@ -234,7 +244,7 @@ local function buildContent(page)
 
 	local reset = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
 	reset:SetSize(130, 22)
-	reset:SetPoint("TOPRIGHT", -PAD, -873)
+	reset:SetPoint("TOPRIGHT", -PAD, -923)
 	reset:SetText("Reset Positions")
 	reset:SetScript("OnClick", H.ResetPositions)
 end
