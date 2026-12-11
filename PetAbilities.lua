@@ -796,7 +796,8 @@ end
 -- in the alert row, once each way (you flip Growl yourself):
 --   entering a group dungeon with Growl on   -> Growl icon, "OFF"
 --   leaving the dungeon alive with Growl off -> greyed Growl icon, "ON"
--- Each stays until you flip Growl that way (at most 2 minutes), then fades. Dying and running back as a ghost
+-- Each stays until you flip Growl that way or click it away (at most 60
+-- seconds), then fades. Dying and running back as a ghost
 -- counts as the same visit (no alert either way), and so do /reload and
 -- logging in. Nothing out in the world.
 -- ---------------------------------------------------------------------------
@@ -805,7 +806,7 @@ local G = H.GrowlAlert
 
 local GROWL_SPELL = 2649 -- Growl rank 1; only used for its (localized) name
 local SHOW_FOR = 5       -- seconds at full strength (the test)
-local STAY_FOR = 120     -- a real alert stays till you flip Growl, at most this long
+local STAY_FOR = 60      -- a real alert stays till you flip Growl or click it, at most this long
 local FADE_FOR = 1       -- then fades out over this long
 
 local alert -- { mode = "off"|"on", texture, shownAt } while showing
@@ -877,8 +878,9 @@ function G.GetStatus()
 		label = off and "OFF" or "ON",
 		desaturate = not off,
 		alpha = age > alert.stay and (1 - (age - alert.stay) / FADE_FOR) or 1,
-		tooltip = off and "In a dungeon: turn your pet's Growl off (the tank holds aggro)."
-			or "Out of the dungeon: turn your pet's Growl back on.",
+		tooltip = (off and "In a dungeon: turn your pet's Growl off (the tank holds aggro)."
+			or "Out of the dungeon: turn your pet's Growl back on.") .. "\nClick to dismiss.",
+		onClick = function() alert = nil end, -- leave Growl as it is
 	}
 end
 
