@@ -7,7 +7,7 @@
 local H = Huntard
 H.Settings = H.Settings or {}
 
-local WIDTH, HEIGHT = 420, 976
+local WIDTH, HEIGHT = 420, 1032
 local PAD = 20
 local SYNC_INTERVAL = 0.5
 
@@ -132,6 +132,62 @@ local function makeAspectButtons(parent, y)
 	end
 end
 
+-- A small pick-one menu under a bottom-row slot button: the three alerts,
+-- the slot's current one ticked. Picking one puts it in that slot (the alert
+-- it replaces takes the picked one's old slot). Plain widgets, like the rest.
+local pickMenu
+local function togglePickMenu(button, slot)
+	if pickMenu and pickMenu:IsShown() and pickMenu.owner == button then
+		pickMenu:Hide()
+		return
+	end
+	local keys = H.AlertCluster.BOTTOM_KEYS
+	local rowHeight = 20
+	if not pickMenu then
+		pickMenu = CreateFrame("Frame", nil, UIParent)
+		pickMenu:SetFrameStrata("FULLSCREEN_DIALOG")
+		pickMenu:EnableMouse(true)
+		local border = pickMenu:CreateTexture(nil, "BACKGROUND")
+		border:SetAllPoints()
+		border:SetColorTexture(0.6, 0.5, 0.2, 1)
+		local bg = pickMenu:CreateTexture(nil, "BORDER")
+		bg:SetPoint("TOPLEFT", 1, -1)
+		bg:SetPoint("BOTTOMRIGHT", -1, 1)
+		bg:SetColorTexture(0.05, 0.05, 0.05, 0.95)
+		pickMenu.rows = {}
+		for i = 1, #keys do
+			local row = CreateFrame("Button", nil, pickMenu)
+			row:SetHeight(rowHeight)
+			row:SetPoint("TOPLEFT", 4, -4 - (i - 1) * rowHeight)
+			row:SetPoint("TOPRIGHT", -4, -4 - (i - 1) * rowHeight)
+			row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+			row.check = row:CreateTexture(nil, "ARTWORK")
+			row.check:SetSize(16, 16)
+			row.check:SetPoint("LEFT", 2, 0)
+			row.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+			row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+			row.text:SetPoint("LEFT", 22, 0)
+			row:SetScript("OnClick", function(self)
+				H.AlertCluster.SetBottomSlot(pickMenu.slot, self.key)
+				pickMenu:Hide()
+				syncAll()
+			end)
+			pickMenu.rows[i] = row
+		end
+	end
+	local current = H.AlertCluster.GetBottomOrder()[slot]
+	for i, row in ipairs(pickMenu.rows) do
+		row.key = keys[i]
+		row.text:SetText(H.AlertCluster.BOTTOM_NAMES[keys[i]])
+		row.check:SetShown(keys[i] == current)
+	end
+	pickMenu.owner, pickMenu.slot = button, slot
+	pickMenu:SetSize(button:GetWidth(), #keys * rowHeight + 8)
+	pickMenu:ClearAllPoints()
+	pickMenu:SetPoint("TOPLEFT", button, "BOTTOMLEFT", 0, -2)
+	pickMenu:Show()
+end
+
 local function getAmmoThreshold(index)
 	return H.db.ammoAlert.thresholds[index] or AMMO_FALLBACK[index]
 end
@@ -160,7 +216,7 @@ local function buildContent(page)
 	makeHeader(page, -46, "Pet Health Alert")
 	local reminders = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
 	reminders:SetSize(170, 22)
-	reminders:SetPoint("TOPRIGHT", -PAD, -44)
+	reminders:SetPoint("TOPLEFT", PAD, -112) -- its own line, under the health slider
 	reminders:SetText("Pet Ability Reminders")
 	reminders:SetScript("OnClick", function() H.PetAbilities.ShowReminderList() end)
 	makeSlider(page, -68, "Alert at", 10, 75,
@@ -168,15 +224,15 @@ local function buildContent(page)
 		H.PetHealth.SetThreshold,
 		describePetThreshold)
 
-	makeHeader(page, -114, "Viper Sting")
+	makeHeader(page, -146, "Viper Sting")
 	if H.ViperAlert.ENABLED then
-		makeSlider(page, -136, "Low mana alert at or below", 1, 99,
+		makeSlider(page, -168, "Low mana alert at or below", 1, 99,
 			function() return H.db.viperAlert.lowThreshold end,
 			H.ViperAlert.SetLowThreshold,
 			function(pct) return pct .. "% mana" end)
 	else
 		local note = page:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-		note:SetPoint("TOPLEFT", PAD, -140)
+		note:SetPoint("TOPLEFT", PAD, -172)
 		note:SetPoint("RIGHT", page, "RIGHT", -PAD, 0)
 		note:SetJustifyH("LEFT")
 		note:SetText("Alerts switched off: on this server Viper Sting drains the target's mana "
@@ -218,24 +274,21 @@ local function buildContent(page)
 	makeCheckbox(page, -744, "Countdown before a freeze ends",
 		function() return H.db.freezeTimer.enabled end,
 		function(checked) H.FreezeTimer.SetEnabled(checked) end)
-	makeCheckbox(page, -772, "Hidden nameplates while yours are off (sees untargeted mobs)",
-		function() return H.db.freezeTimer.hiddenPlates end,
-		function(checked) H.FreezeTimer.SetHiddenPlates(checked) end)
 	-- The last step is the whole freeze, however long your rank lasts.
-	makeSlider(page, -802, "Count down", 1, H.FreezeTimer.WHOLE,
+	makeSlider(page, -774, "Count down", 1, H.FreezeTimer.WHOLE,
 		H.FreezeTimer.GetWindow, H.FreezeTimer.SetWindow,
 		function(s)
 			if s >= H.FreezeTimer.WHOLE then return "the whole freeze" end
 			return "the last " .. describeSeconds(s)
 		end)
 
-	makeHeader(page, -850, "Growl in Dungeons")
-	makeCheckbox(page, -870, "Growl alert when entering and leaving dungeons",
+	makeHeader(page, -822, "Growl in Dungeons")
+	makeCheckbox(page, -842, "Growl alert when entering and leaving dungeons",
 		function() return H.db.growl.enabled end,
 		function(checked) H.db.growl.enabled = checked end)
 
-	makeHeader(page, -900, "Layout")
-	makeCheckbox(page, -922, "Lock positions",
+	makeHeader(page, -872, "Layout")
+	makeCheckbox(page, -894, "Lock positions",
 		function() return H.db.locked end,
 		function(checked)
 			H.db.locked = checked
@@ -244,9 +297,34 @@ local function buildContent(page)
 
 	local reset = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
 	reset:SetSize(130, 22)
-	reset:SetPoint("TOPRIGHT", -PAD, -923)
+	reset:SetPoint("TOPRIGHT", -PAD, -895)
 	reset:SetText("Reset Positions")
 	reset:SetScript("OnClick", H.ResetPositions)
+
+	-- The bottom row's fixed slots (alerts only the game can see), left to
+	-- right. Each slot opens a small menu of the three alerts.
+	local rowLabel = page:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	rowLabel:SetPoint("TOPLEFT", PAD, -930)
+	rowLabel:SetText("Bottom row (alerts only the game can see)")
+	local gap = 6
+	local buttonWidth = (WIDTH - PAD * 2 - gap * 2) / 3
+	for i, side in ipairs({ "Left", "Middle", "Right" }) do
+		local x = PAD + (i - 1) * (buttonWidth + gap)
+		local sideLabel = page:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		sideLabel:SetPoint("TOPLEFT", x, -952)
+		sideLabel:SetWidth(buttonWidth)
+		sideLabel:SetJustifyH("CENTER")
+		sideLabel:SetText(side)
+		local button = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
+		button:SetSize(buttonWidth, 22)
+		button:SetPoint("TOPLEFT", x, -968)
+		button:SetScript("OnClick", function(self) togglePickMenu(self, i) end)
+		table.insert(syncers, function()
+			local key = H.AlertCluster.GetBottomOrder()[i]
+			button:SetText(H.AlertCluster.BOTTOM_NAMES[key] or "?")
+		end)
+	end
+	page:HookScript("OnHide", function() if pickMenu then pickMenu:Hide() end end)
 end
 
 -- Re-syncs when shown, and every SYNC_INTERVAL while shown, so the health

@@ -17,8 +17,8 @@
 -- one sting on a mob at a time, so at most one kind shows.
 --
 -- PLACE: the game's frames are always secret to Lua (IsShown, 26 Nov 2026),
--- so these can't be counted in the cluster's row. They sit in the row's next
--- free spot (AlertCluster -> PlaceAt), ahead of the Freezing Trap countdown.
+-- so this can't be counted in the cluster's top row. It has a fixed slot of
+-- its own: the middle of the bottom row (AlertCluster -> PlaceAt).
 --
 -- SPELL IDS: the debuff of a sting has the same ID as the shot that casts it,
 -- so any rank this list lacks is learned from your own casts (saved per
@@ -127,13 +127,15 @@ end
 -- The holder and the game's frames
 -- ---------------------------------------------------------------------------
 
-local placedX, placedAnchor
--- Called by AlertCluster every layout: x is this countdown's spot in the row.
-function T.PlaceAt(anchor, x)
-	if not holder or (placedAnchor == anchor and placedX == x) then return end
-	placedAnchor, placedX = anchor, x
+local placedX, placedY, placedAnchor
+-- Called by AlertCluster every layout: x, y is this countdown's spot (the
+-- middle of the bottom row), as an offset from the anchor's centre.
+function T.PlaceAt(anchor, x, y)
+	y = y or 0
+	if not holder or (placedAnchor == anchor and placedX == x and placedY == y) then return end
+	placedAnchor, placedX, placedY = anchor, x, y
 	holder:ClearAllPoints()
-	holder:SetPoint("CENTER", anchor, "CENTER", x, 0)
+	holder:SetPoint("CENTER", anchor, "CENTER", x, y)
 end
 
 local function sizeHolder()

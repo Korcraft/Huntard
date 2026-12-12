@@ -24,9 +24,9 @@ local GAP = 10 -- pixels between adjacent icons at scale 1.0
 -- next slot to the right, and one that goes leaves its slot to the rest
 -- (the player's choice: "the next alert should always take the next slot,
 -- whatever order they appear in"). This list only breaks ties between alerts
--- that appear in the same moment. After them come the countdowns the game
--- draws (stings, then Freezing Trap), which Lua can't see showing, so they
--- simply take the next free spots (see the end of layout). Each returns a
+-- that appear in the same moment. Alerts Lua can't see (Mend Pet, and the
+-- sting and trap countdowns the game draws) have fixed slots in a second row
+-- below (see layout). Each returns a
 -- display status table or nil:
 --   { texture = ... } -- plain icon
 --   any icon status may add label = "CD" -- short text across the top
@@ -315,8 +315,38 @@ end
 
 local order = {} -- provider indexes, in the order their alerts appeared
 
+-- The bottom row's three fixed slots, left to right (H.db.bottomRow). A broken
+-- or old saved order falls back to the default.
+local BOTTOM_KEYS = { "mend", "sting", "trap" }
+H.AlertCluster.BOTTOM_NAMES = { mend = "Mend Pet", sting = "Sting", trap = "Freezing Trap" }
+
+function H.AlertCluster.GetBottomOrder()
+	local saved = H.db and H.db.bottomRow
+	if type(saved) == "table" and #saved == 3 then
+		local seen = {}
+		for _, key in ipairs(saved) do
+			if not H.AlertCluster.BOTTOM_NAMES[key] or seen[key] then saved = nil; break end
+			seen[key] = true
+		end
+		if saved then return saved end
+	end
+	H.db.bottomRow = { BOTTOM_KEYS[1], BOTTOM_KEYS[2], BOTTOM_KEYS[3] }
+	return H.db.bottomRow
+end
+
+H.AlertCluster.BOTTOM_KEYS = BOTTOM_KEYS
+
+-- Settings: slot i (1 = left) gets the chosen alert; the alert that held it
+-- moves to the chosen one's old slot, so each still shows exactly once.
+function H.AlertCluster.SetBottomSlot(i, key)
+	local o = H.AlertCluster.GetBottomOrder()
+	for j = 1, 3 do
+		if o[j] == key then o[i], o[j] = o[j], o[i]; break end
+	end
+end
+
 local function layout()
-	-- The Mend Pet overlay is kept apart and always placed rightmost.
+	-- The Mend Pet overlay is kept apart: it has a fixed slot in the bottom row.
 	local byIndex, overlayStatus = {}, nil
 	for i, provider in ipairs(PROVIDERS) do
 		local ok, status = pcall(provider)
@@ -341,33 +371,22 @@ local function layout()
 	local size = ICON_SIZE * H.db.alertCluster.scale
 	local gap = GAP * H.db.alertCluster.scale
 	local step = size + gap
-	local halfStep = step / 2
 	local visibleCount = #active -- icons Lua knows are visible
-	local overlayIndex
-	if overlayStatus then
-		overlayIndex = visibleCount + 1
-		active[overlayIndex] = overlayStatus
-	end
-	local count = #active
 
-	-- A living pet always holds a slot because Lua can't tell whether its Mend
-	-- Pet icon is revealed. The other icons ride the pet shifter's fill edge:
-	-- centered as their own row while the pet is healthy, and all moved one
-	-- half-step left while Mend Pet is showing, so the full row stays centered.
-	local shifter = overlayIndex and visibleCount > 0
-		and H.PetHealth.GetLayoutShifter and H.PetHealth.GetLayoutShifter()
-	if shifter then
-		shifter:ClearAllPoints()
-		shifter:SetPoint("LEFT", anchor, "CENTER", -halfStep, 0)
-		shifter:SetSize(halfStep, 1)
-	end
-
-	-- Where the Feed Pet icon sits, as a plain offset from the anchor's center.
-	-- The tray is placed from this rather than by reading the icon's screen
-	-- position, which comes back secret here (the row can ride the pet-health
-	-- shifter). With Mend Pet showing, the row shifts half a step left and the
-	-- tray doesn't follow; close enough.
+	-- TWO ROWS (the player's design, 12 Dec 2026).
+	-- Top: the alerts Lua knows are showing, centred on the anchor: one sits
+	-- dead centre, two straddle it, and so on.
+	-- Bottom, one step below: three fixed slots for the alerts only the game
+	-- can see (Mend Pet: secret pet health; the sting and trap countdowns:
+	-- secret debuffs), in the player's order (settings; default Mend Pet,
+	-- sting, trap from left to right), spaced like a top row of three. A slot shows nothing unless the game fills it,
+	-- so nothing ever has to be counted and nothing can overlap.
+	local rowY = -step
+	local bottomX = {}
+	for i, key in ipairs(H.AlertCluster.GetBottomOrder()) do bottomX[key] = (i - 2) * step end
 	local feedX
+	local count = visibleCount + (overlayStatus and 1 or 0)
+	if overlayStatus then active[count] = overlayStatus end
 	local highWaterMark = math.max(count, #pool)
 	for i = 1, highWaterMark do
 		local f = pool[i]
@@ -377,17 +396,12 @@ local function layout()
 		end
 		if i <= count then
 			f:ClearAllPoints()
-			if i == overlayIndex then
-				-- Its place in the full row: 0 when alone, rightmost otherwise.
-				f:SetPoint("CENTER", anchor, "CENTER", visibleCount * halfStep, 0)
+			if i > visibleCount then
+				f:SetPoint("CENTER", anchor, "CENTER", bottomX.mend, rowY) -- Mend Pet
 			else
 				local x = (i - (visibleCount + 1) / 2) * step
 				if active[i].feedTray then feedX = x end
-				if shifter then
-					f:SetPoint("CENTER", shifter:GetStatusBarTexture(), "RIGHT", x, 0)
-				else
-					f:SetPoint("CENTER", anchor, "CENTER", x, 0)
-				end
+				f:SetPoint("CENTER", anchor, "CENTER", x, 0)
 			end
 			applySlot(f, active[i], size)
 			f:Show()
@@ -398,30 +412,15 @@ local function layout()
 		end
 	end
 
-	-- The countdowns the game draws (StingTimer.lua, FreezeTimer.lua): Lua can't
-	-- see them showing (always secret, 26 Nov 2026), so they take the next free
-	-- spots after the icons above: dead centre when nothing else shows, else
-	-- to the right. The sting goes first; the trap moves one further over
-	-- while Huntard's own cast timing says a sting countdown is probably
-	-- showing (it can be wrong after a missed sting: then there's a gap).
-	local function freeSpot(k)
-		if visibleCount == 0 then return k * step end
-		return ((visibleCount - 1) / 2 + 1 + k) * step
-	end
 	if H.StingTimer and H.StingTimer.PlaceAt then
-		H.StingTimer.PlaceAt(anchor, freeSpot(0))
-	end
-	-- Then Viper Sting's cast-it icon (revealed by the game through a mana
-	-- gate, ViperAlert.lua), then the trap.
-	local okSting, stingLikely = pcall(function() return H.SerpentSting and H.SerpentSting.GetStatus() end)
-	local nextSpot = (okSting and stingLikely) and 1 or 0
-	if H.ViperAlert and H.ViperAlert.PlaceAt then
-		pcall(H.ViperAlert.PlaceAt, anchor, freeSpot(nextSpot))
-		local okArmed, isArmed = pcall(H.ViperAlert.IsArmed)
-		if okArmed and isArmed then nextSpot = nextSpot + 1 end
+		H.StingTimer.PlaceAt(anchor, bottomX.sting, rowY)
 	end
 	if H.FreezeTimer and H.FreezeTimer.PlaceAt then
-		H.FreezeTimer.PlaceAt(anchor, freeSpot(nextSpot))
+		H.FreezeTimer.PlaceAt(anchor, bottomX.trap, rowY)
+	end
+	-- Viper Sting's cast-it icon (switched off on Forever): after the top row.
+	if H.ViperAlert and H.ViperAlert.PlaceAt then
+		pcall(H.ViperAlert.PlaceAt, anchor, (visibleCount + 1) / 2 * step)
 	end
 
 	if H.FeedTray and H.FeedTray.SetAnchorSlot then

@@ -30,6 +30,7 @@ local DEFAULTS = {
 	freezeTimer = { enabled = true, anySource = false, hiddenPlates = true, window = 11 }, -- 11 = the whole freeze
 	serpentSting = { window = 3 },
 	growl = { enabled = true, dungeon = nil }, -- dungeon: the instance you're on a visit to (survives ghost runs)
+	bottomRow = { "mend", "sting", "trap" }, -- left to right: the alerts only the game can see (AlertCluster.lua)
 }
 
 local function applyDefaults(db, defaults)
@@ -203,6 +204,8 @@ local function printHelp()
 	print("  /huntard freezetest   - preview the Freezing Trap countdown")
 	print("  /huntard freezestatus - say whether the Freezing Trap icon is set up, and what it watches")
 	print("  /huntard platesettings - list every nameplate setting this client has (values, defaults, descriptions)")
+	print("  /huntard hiddenplates  - toggle: hidden enemy nameplates so the trap countdown sees mobs you never targeted (currently "
+		.. (H.db and H.db.freezeTimer and H.db.freezeTimer.hiddenPlates and "ON" or "off") .. "; turn off if a nameplate addon fights it)")
 	print("  /huntard freezeany    - toggle: show ANY hunter's Freezing Trap, not just yours (try this if yours never shows)")
 	print("  /huntard traptest     - record what can be seen about Freezing Trap (run again to stop and show the log)")
 	print("  /huntard bufframedebug - print exactly what's live-detected right now via Blizzard's default buff icon row")
@@ -284,6 +287,12 @@ SlashCmdList.HUNTARD = function(msg)
 		if H.StingTimer then print("|cff33ff99Huntard|r Sting countdown: " .. H.StingTimer.StatusText()) end
 	elseif msg == "freezetest" then
 		if H.FreezeTimer then H.FreezeTimer.Preview() end
+	elseif msg == "hiddenplates" then
+		if H.FreezeTimer and H.FreezeTimer.SetHiddenPlates then
+			local on = not H.db.freezeTimer.hiddenPlates
+			H.FreezeTimer.SetHiddenPlates(on)
+			print("|cff33ff99Huntard|r hidden nameplates " .. (on and "ON: the trap countdown sees every nearby mob." or "off: your own nameplate settings are back; the trap countdown only sees your target, focus and the like."))
+		end
 	elseif msg == "platesettings" then
 		if H.FreezeTimer and H.FreezeTimer.PlateSettingsDump then H.FreezeTimer.PlateSettingsDump() end
 	elseif msg == "freezestatus" then

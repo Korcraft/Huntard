@@ -16,10 +16,9 @@
 -- never compares the hidden time. Idea from MageProcs' Polymorph timer; this
 -- is Huntard's own code.
 --
--- PLACE: Huntard asks whether the game is showing a freeze frame and counts
--- down the trap rank's duration from then, so the cluster gives it a real slot
--- (see GetStatus). If it can't tell, it sits in the next free spot (PlaceAt):
--- centred when no other alert shows, else just right of the row.
+-- PLACE: Lua can't see whether the game is showing a freeze (always secret),
+-- so it has a fixed slot of its own: the right of the cluster's bottom row
+-- (AlertCluster -> PlaceAt), next to the sting countdown.
 --
 -- WHICH UNITS: target, focus, every enemy nameplate, pet's target, target's
 -- target, party members' targets, arena enemies. Nameplates are what catch a
@@ -148,17 +147,17 @@ end
 -- The holder: Huntard's own frame the game's frames sit in
 -- ---------------------------------------------------------------------------
 
-local placedX, placedAnchor
--- Fallback place, called by AlertCluster when the countdown has no slot of its
--- own in the row (see GetStatus): x is the row's next free spot, as an offset
--- from the anchor's centre.
-function F.PlaceAt(anchor, x)
+local placedX, placedY, placedAnchor
+-- Called by AlertCluster every layout: x, y is this countdown's spot (the
+-- right of the bottom row), as an offset from the anchor's centre.
+function F.PlaceAt(anchor, x, y)
 	if not holder then return end
-	if holder.slot == nil and placedAnchor == anchor and placedX == x then return end
+	y = y or 0
+	if holder.slot == nil and placedAnchor == anchor and placedX == x and placedY == y then return end
 	holder.slot = nil
-	placedAnchor, placedX = anchor, x
+	placedAnchor, placedX, placedY = anchor, x, y
 	holder:ClearAllPoints()
-	holder:SetPoint("CENTER", anchor, "CENTER", x, 0)
+	holder:SetPoint("CENTER", anchor, "CENTER", x, y)
 end
 
 -- ---------------------------------------------------------------------------
