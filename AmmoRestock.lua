@@ -13,6 +13,10 @@
 --    ammo of this kind, or you've used the other kind since (the memory may be
 --    outgrown), a window offers every ammo of the right kind you can use, plus
 --    Buy nothing.
+--  * Upgrades: if the vendor sells a higher-level ammo of the right kind that
+--    you can use, the same window asks instead of buying the old one (best
+--    first). Buying the upgrade also loads it, so it's remembered from then
+--    on; picking your old one means that upgrade isn't offered again.
 --  * Never spends below the gold floor.
 --  * Out of combat, an empty ammo slot gets loaded from your bags (see
 --    "Loading ammo" below), after buying or any other time.
@@ -340,7 +344,8 @@ local function visitRelease()
 	if v then pcall(v.Release, "Huntard") end
 end
 
-local function buy(offer, stacks, id)
+-- switchTo: an itemID to load into the ammo slot once bought (an upgrade).
+local function buy(offer, stacks, id, switchTo)
 	if type(_G.BuyMerchantItem) ~= "function" then
 		print(PREFIX .. "can't buy: this client has no BuyMerchantItem. Please report this.")
 		visitRelease()
@@ -384,7 +389,17 @@ local function buy(offer, stacks, id)
 			if not (v and pcall(v.Cost, "Bought " .. bought .. " " .. offer.name, spent)) then
 				print(PREFIX .. "bought " .. bought .. " " .. offer.name .. " for " .. formatMoney(spent) .. ".")
 			end
-			loadSoon()
+			if switchTo and not InCombatLockdown() then
+				local equip = (C_Item and C_Item.EquipItemByName) or _G.EquipItemByName
+				if type(equip) == "function" then pcall(equip, switchTo) end
+				C_Timer.After(LOAD_CHECK_DELAY, function()
+					if GetInventoryItemID("player", AMMO_SLOT) == switchTo then
+						print(PREFIX .. "loaded " .. offer.name .. ".")
+					end
+				end)
+			else
+				loadSoon()
+			end
 		else
 			print(PREFIX .. "couldn't buy " .. offer.name .. ".")
 		end
@@ -434,7 +449,11 @@ local function hideChoice()
 	if choice then choice:Hide() end
 end
 
-local function showChoice(message, offers, stacks, remembered, id)
+-- p: the plan (message, offers, stacks, remembered, upgrade). When it's an
+-- upgrade offer, buying a different ammo also loads it (so it's remembered
+-- from now on), and picking yours means this upgrade isn't offered again.
+local function showChoice(p, id)
+	local message, offers, stacks, remembered = p.message, p.offers, p.stacks, p.remembered
 	if not choice then
 		choice = CreateFrame("Frame", "HuntardAmmoChoice", UIParent)
 		choice:SetFrameStrata("DIALOG")
@@ -467,7 +486,13 @@ local function showChoice(message, offers, stacks, remembered, id)
 		local label = string.format("Buy %s (%d %s, %s)", offer.name, stacks,
 			stacks == 1 and "stack" or "stacks", formatMoney(stackCost(offer) * stacks))
 		if offer.itemID == remembered then label = label .. " - last used" end
-		options[#options + 1] = { label = label, buys = true, run = function() buy(offer, stacks, id) end }
+		options[#options + 1] = { label = label, buys = true, run = function()
+			if p.upgrade then
+				local memory = characterMemory()
+				if memory then memory.keptOver = (offer.itemID == remembered) and p.upgrade.itemID or nil end
+			end
+			buy(offer, stacks, id, p.upgrade and offer.itemID ~= remembered and offer.itemID or nil)
+		end }
 	end
 	options[#options + 1] = { label = "Buy nothing", run = function() end }
 
@@ -526,9 +551,24 @@ local function plan()
 	local memory = characterMemory() or {}
 	p.remembered = memory[p.kind]
 	p.stale = memory.lastKind ~= nil and memory.lastKind ~= p.kind
+	-- best ammo first in the window (highest level you can use)
+	table.sort(p.offers, function(a, b) return (a.minLevel or 0) > (b.minLevel or 0) end)
+	local rememberedName = p.remembered and (itemDetails(p.remembered) or ("item " .. p.remembered))
 	if p.remembered and not p.stale then
 		for _, offer in ipairs(p.offers) do
 			if offer.itemID == p.remembered then
+				-- Upgrade: the vendor sells a higher-level one you can use. Ask,
+				-- unless you already picked yours over this same upgrade.
+				local best = p.offers[1]
+				local _, myLevel = itemDetails(p.remembered)
+				if best.itemID ~= p.remembered and type(best.minLevel) == "number" and type(myLevel) == "number"
+					and best.minLevel > myLevel and memory.keptOver ~= best.itemID then
+					p.action = "ask"
+					p.upgrade = best
+					p.message = "Upgrade? This vendor sells " .. best.name .. " (level " .. best.minLevel
+						.. "). You use " .. rememberedName .. "."
+					return p
+				end
 				p.offer = offer
 				p.action = "buy"
 				return p
@@ -537,7 +577,6 @@ local function plan()
 	end
 
 	p.action = "ask"
-	local rememberedName = p.remembered and (itemDetails(p.remembered) or ("item " .. p.remembered))
 	if not p.remembered then
 		p.message = "Your " .. p.noun .. " needs ammo."
 	elseif p.stale then
@@ -555,7 +594,7 @@ local function run(id)
 	if p.action == "buy" then
 		buy(p.offer, p.stacks, id) -- releases the visit report when done
 	elseif p.action == "ask" then
-		showChoice(p.message, p.offers, p.stacks, p.remembered, id) -- releases on pick or close
+		showChoice(p, id) -- releases on pick or close
 	else
 		if p.action == "mismatch" and p.vendorSellsAmmo then print(PREFIX .. mismatchMessage(p.kind, p.noun)) end
 		visitRelease()
