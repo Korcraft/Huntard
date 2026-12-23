@@ -301,13 +301,14 @@ local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent)
 			local state = dbState()[key]
 			-- pending = needs an answer now (new, or its snooze ran out); these
 			-- are what make the window pop up on its own.
-			local status, pending
+			local status, pending, dismissed
 			if not state or (state.rank and rank > state.rank) then
 				status = "|cff80ff80new|r"
 				state = nil
 				pending = true
 			elseif state.dismissed then
 				status = "|cffff6060never remind|r"
+				dismissed = true
 			elseif state.lastShown and time() - state.lastShown < REMIND_INTERVAL then
 				status = "snoozed until " .. date("%a %H:%M", state.lastShown + REMIND_INTERVAL)
 			else
@@ -319,6 +320,7 @@ local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent)
 				key = key, answered = state ~= nil, pending = pending or false,
 				text = ability.name .. " Rank " .. rank .. (level and (" (pet level " .. level .. ")") or "") .. " -- " .. status,
 				family = family, ability = ability.name, rank = rank, current = isCurrent,
+				tamed = ability.method == METHOD_PET, dismissed = dismissed or false,
 			}
 		end
 	end
@@ -334,14 +336,88 @@ local function currentPetRows()
 	return abilityRows(family, petLevel, knownNames, knownRanks, true)
 end
 
-local function addPetSection(entries, heading, family, rows, forgetKey)
+local function addPetSection(entries, heading, family, rows, forgetKey, petName)
 	if not FAMILY_ABILITIES[family] then
 		heading = heading .. ": Huntard has no ability list for this family yet."
 	elseif #rows == 0 then
 		heading = heading .. ": nothing new to learn right now."
 	end
 	entries[#entries + 1] = { header = true, text = heading, forgetKey = forgetKey }
-	for _, row in ipairs(rows) do entries[#entries + 1] = row end
+	for _, row in ipairs(rows) do
+		row.pet = petName
+		entries[#entries + 1] = row
+	end
+end
+
+-- One tame, several ranks: beasts that teach two or more of the tamed ranks
+-- your pets need (all pets in the list, not just the one out; "Don't Remind
+-- Me" ones left out). Worked out each time the list is rebuilt, from where
+-- you are then; the Info tooltip reads the same result.
+local MAX_SHARED_TIPS = 3
+local sharedBeasts = {} -- last result of H.PetBeasts.Shared, for the tooltip
+local sharedZones = {}  -- last result of H.PetBeasts.Zones, likewise
+
+local function needLabel(row) return row.ability .. " " .. row.rank end
+
+local function addSharedTips(entries)
+	sharedBeasts, sharedZones = {}, {}
+	if not (H.PetBeasts and H.PetBeasts.Shared) then return end
+	local needs, petsFor, petCount, seenPet = {}, {}, 0, {}
+	for _, e in ipairs(entries) do
+		if not e.header and e.tamed and e.rank and not e.dismissed then
+			local label = needLabel(e)
+			needs[#needs + 1] = { ability = e.ability, rank = e.rank }
+			petsFor[label] = petsFor[label] or {}
+			if e.pet and not petsFor[label][e.pet] then
+				petsFor[label][e.pet] = true
+				table.insert(petsFor[label], e.pet)
+			end
+			if e.pet and not seenPet[e.pet] then seenPet[e.pet] = true; petCount = petCount + 1 end
+		end
+	end
+	sharedBeasts = H.PetBeasts.Shared(needs)
+	sharedZones = H.PetBeasts.Zones and H.PetBeasts.Zones(needs) or {}
+	local tips = {}
+
+	-- "Claw 7, Swipe 4", naming the pets only when the list has more than one.
+	local function withPets(labels, sep)
+		local parts = {}
+		for _, label in ipairs(labels) do
+			local pets = petsFor[label] or {}
+			parts[#parts + 1] = (petCount > 1 and #pets > 0) and (label .. " (" .. table.concat(pets, ", ") .. ")") or label
+		end
+		return table.concat(parts, sep)
+	end
+
+	-- Zones first: where one trip gets the most ranks, from any beasts there.
+	local wanted = 0
+	for _ in pairs(petsFor) do wanted = wanted + 1 end
+	if #sharedZones > 0 then
+		tips[#tips + 1] = { header = true, text = "Best places to go (several ranks in one trip):" }
+		for i = 1, math.min(MAX_SHARED_TIPS, #sharedZones) do
+			local z = sharedZones[i]
+			tips[#tips + 1] = { header = true, plain = true,
+				text = "    |cffffffff" .. z.zone .. "|r: |cff80c0ff" .. withPets(z.teaches, ", ")
+					.. "|r (" .. #z.teaches .. " of the " .. wanted .. " you need)" }
+		end
+	end
+
+	if #sharedBeasts > 0 then
+		tips[#tips + 1] = { header = true, text = "One tame covers several ranks (it teaches you all of them):" }
+		for i = 1, math.min(MAX_SHARED_TIPS, #sharedBeasts) do
+			local b = sharedBeasts[i]
+			local levels = b.min == b.max and tostring(b.min) or (b.min .. "-" .. b.max)
+			local text = "    |cffffffff" .. b.name .. "|r (" .. levels .. ") - " .. b.zone
+				.. ": |cff80c0ff" .. withPets(b.teaches, " + ") .. "|r"
+			if b.note then text = text .. " |cffff6060(" .. b.note .. ")|r" end
+			tips[#tips + 1] = { header = true, plain = true, text = text }
+		end
+		if #sharedBeasts > MAX_SHARED_TIPS then
+			tips[#tips + 1] = { header = true, plain = true,
+				text = "    |cff999999" .. (#sharedBeasts - MAX_SHARED_TIPS) .. " more: see each Info button.|r" }
+		end
+	end
+	for i = #tips, 1, -1 do table.insert(entries, 1, tips[i]) end
 end
 
 -- The whole list: the pet that's out first (read live), then every other
@@ -354,7 +430,7 @@ local function listEntries()
 		currentKey = petKey(petName, family)
 		rememberPet()
 		addPetSection(entries, petName .. " (" .. family .. ", level " .. petLevel .. ") -- out now",
-			family, currentPetRows())
+			family, currentPetRows(), nil, petName)
 	end
 
 	local others = {}
@@ -372,8 +448,9 @@ local function listEntries()
 		local p = o.pet
 		addPetSection(entries,
 			p.name .. " (" .. p.family .. ", level " .. p.level .. ") -- not out, last seen " .. date("%b %d", p.seen),
-			p.family, abilityRows(p.family, p.level, p.known or {}, p.ranks or {}, false), o.key)
+			p.family, abilityRows(p.family, p.level, p.known or {}, p.ranks or {}, false), o.key, p.name)
 	end
+	addSharedTips(entries)
 	return entries
 end
 
@@ -387,7 +464,8 @@ end
 
 -- The Info button's tooltip: where to learn that rank. Trainer abilities say
 -- so; tamed ones list the closest beasts that teach it (PetBeasts.lua, from
--- Petopia Forever), closest and tameable first.
+-- Petopia Forever), closest and tameable first. Beasts that also teach
+-- another rank your pets need are listed above those, and tagged "+ Swipe 3".
 function showWhereToLearn(owner, row)
 	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
 	local title = row.ability .. (row.rank and (" Rank " .. row.rank) or "")
@@ -402,6 +480,32 @@ function showWhereToLearn(owner, row)
 		local beasts, total
 		if H.PetBeasts then beasts, total = H.PetBeasts.Closest(row.ability, row.rank, 4) end
 		total = total or 0
+
+		-- Beasts that teach this rank AND other ranks your pets need.
+		local label = needLabel(row)
+		local alsoFor = {} -- beast name|zone -> "Swipe 3 + Dash 2"
+		local shared = {}
+		for _, b in ipairs(sharedBeasts) do
+			if b.covers[label] then
+				local others = {}
+				for _, l in ipairs(b.teaches) do if l ~= label then others[#others + 1] = l end end
+				b.also = table.concat(others, " + ")
+				alsoFor[b.name .. "|" .. b.zone] = b.also
+				shared[#shared + 1] = b
+			end
+		end
+		if #shared > 0 then
+			GameTooltip:AddLine("One tame, more ranks: these also teach what your pets need:", 0.5, 0.75, 1, true)
+			for i = 1, math.min(4, #shared) do
+				local b = shared[i]
+				local levels = b.min == b.max and tostring(b.min) or (b.min .. "-" .. b.max)
+				local line = b.name .. " (" .. levels .. ") - " .. b.zone .. " |cff80c0ff+ " .. b.also .. "|r"
+				if b.note then line = line .. " |cffff6060(" .. b.note .. ")|r" end
+				GameTooltip:AddLine(line, 1, 0.82, 0)
+			end
+			GameTooltip:AddLine(" ")
+		end
+
 		if not beasts or #beasts == 0 then
 			GameTooltip:AddLine("No beast listed for this rank.", nil, nil, nil, true)
 		else
@@ -409,6 +513,8 @@ function showWhereToLearn(owner, row)
 			for _, b in ipairs(beasts) do
 				local levels = b.min == b.max and tostring(b.min) or (b.min .. "-" .. b.max)
 				local line = b.name .. " (" .. levels .. ") - " .. b.zone
+				local also = alsoFor[b.name .. "|" .. b.zone]
+				if also then line = line .. " |cff80c0ff+ " .. also .. "|r" end
 				if b.note then
 					GameTooltip:AddLine(line .. " |cffff6060(" .. b.note .. ")|r", 1, 0.82, 0)
 				else
@@ -417,6 +523,24 @@ function showWhereToLearn(owner, row)
 			end
 			if total > #beasts then
 				GameTooltip:AddLine((total - #beasts) .. " more beasts teach this rank.", 0.6, 0.6, 0.6)
+			end
+			-- Zones where this rank AND others can be tamed, by different beasts.
+			local zoneLines = 0
+			for _, z in ipairs(sharedZones) do
+				if z.covers[label] and zoneLines < 3 then
+					if zoneLines == 0 then
+						GameTooltip:AddLine(" ")
+						GameTooltip:AddLine("One trip, more ranks:", 0.5, 0.75, 1)
+					end
+					zoneLines = zoneLines + 1
+					local others = {}
+					for _, l in ipairs(z.teaches) do if l ~= label then others[#others + 1] = l end end
+					local names = {}
+					for n = 1, math.min(2, #z.beasts[label]) do names[n] = z.beasts[label][n] end
+					if #z.beasts[label] > 2 then names[#names + 1] = "..." end
+					GameTooltip:AddLine(z.zone .. " (" .. table.concat(names, ", ") .. ") |cff80c0ffalso has "
+						.. table.concat(others, ", ") .. "|r", 1, 0.82, 0, true)
+				end
 			end
 			GameTooltip:AddLine("Closest first. Source: Petopia Forever.", 0.6, 0.6, 0.6)
 		end
@@ -474,7 +598,7 @@ refreshList = function()
 		r:SetPoint("TOPLEFT", listFrame, "TOPLEFT", 16, -TOP - (i - 1) * ROW_H)
 		if row.header then
 			r.text:SetWidth(LIST_W - 32 - 80)
-			r.text:SetText("|cffffd100" .. row.text .. "|r")
+			r.text:SetText(row.plain and row.text or ("|cffffd100" .. row.text .. "|r"))
 			r.remind:Hide(); r.dont:Hide(); r.button:Hide(); r.info:Hide()
 			r.info.row = nil
 			r.forget:SetShown(row.forgetKey ~= nil)

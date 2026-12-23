@@ -207,47 +207,168 @@ local function playerWorldPos()
 	return worldPos(mapID, x, y)
 end
 
+-- Where you are now, for the sort below.
+local function here()
+	if not zoneMaps then buildZoneMaps() end
+	local me = { level = UnitLevel("player"), zone = GetRealZoneText and GetRealZoneText() }
+	me.continent, me.x, me.y = playerWorldPos()
+	return me
+end
+
+-- One data entry as { name, min, max, zone, note, sort }. Sort key: can tame
+-- it (beast level <= yours) first; then same zone, then same continent by
+-- distance, then the rest; then level.
+local function describe(entry, me)
+	local name, minL, maxL, zone = entry:match("^(.-)|(%d+)|(%d+)|(.+)$")
+	minL, maxL = tonumber(minL), tonumber(maxL)
+	local plainZone = zone:gsub("%s*%(.-%)$", "")
+	local r = { name = name, min = minL, max = maxL, zone = zone }
+	local tameable = minL <= me.level
+	local group, dist = 3, math.huge
+	if plainZone == me.zone then
+		group, dist = 0, 0
+	elseif me.continent then
+		local c, x, y = worldPos(zoneMaps[plainZone], 0.5, 0.5)
+		if c and c == me.continent then
+			group, dist = 1, math.sqrt((x - me.x) ^ 2 + (y - me.y) ^ 2)
+		elseif c then
+			group = 2
+		end
+	end
+	if not tameable then r.note = "you need level " .. minL end
+	r.sort = { tameable and 0 or 1, group, dist, minL }
+	return r
+end
+
+local function closerFirst(a, b)
+	for i = 1, 4 do
+		if a.sort[i] ~= b.sort[i] then return a.sort[i] < b.sort[i] end
+	end
+	return a.name < b.name
+end
+
 -- The beasts that teach `ability` rank `rank`, closest and tameable first:
 -- { name, min, max, zone, note }, at most `limit`.
 function H.PetBeasts.Closest(ability, rank, limit)
 	local list = H.PetBeasts.DATA[ability] and H.PetBeasts.DATA[ability][rank]
 	if not list then return nil end
-	if not zoneMaps then buildZoneMaps() end
-	local myLevel = UnitLevel("player")
-	local myZone = GetRealZoneText and GetRealZoneText()
-	local myContinent, myX, myY = playerWorldPos()
-
+	local me = here()
 	local results = {}
-	for _, entry in ipairs(list) do
-		local name, minL, maxL, zone = entry:match("^(.-)|(%d+)|(%d+)|(.+)$")
-		minL, maxL = tonumber(minL), tonumber(maxL)
-		local plainZone = zone:gsub("%s*%(.-%)$", "")
-		local r = { name = name, min = minL, max = maxL, zone = zone }
-		-- Sort key: can tame it (beast level <= yours) first; then same zone,
-		-- then same continent by distance, then the rest; then level.
-		local tameable = minL <= myLevel
-		local group, dist = 3, math.huge
-		if plainZone == myZone then
-			group, dist = 0, 0
-		elseif myContinent then
-			local c, x, y = worldPos(zoneMaps[plainZone], 0.5, 0.5)
-			if c and c == myContinent then
-				group, dist = 1, math.sqrt((x - myX) ^ 2 + (y - myY) ^ 2)
-			elseif c then
-				group = 2
-			end
-		end
-		if not tameable then r.note = "you need level " .. minL end
-		r.sort = { tameable and 0 or 1, group, dist, minL }
-		results[#results + 1] = r
-	end
-	table.sort(results, function(a, b)
-		for i = 1, 4 do
-			if a.sort[i] ~= b.sort[i] then return a.sort[i] < b.sort[i] end
-		end
-		return a.name < b.name
-	end)
+	for _, entry in ipairs(list) do results[#results + 1] = describe(entry, me) end
+	table.sort(results, closerFirst)
 	local out = {}
 	for i = 1, math.min(limit or 3, #results) do out[i] = results[i] end
 	return out, #results
+end
+
+-- ---------------------------------------------------------------------------
+-- One tame, several ranks (the player's ask, 2026-12-23): a beast teaches
+-- every ability it knows, so taming one that knows two of the ranks your
+-- pets need covers both in one trip.
+-- ---------------------------------------------------------------------------
+
+-- `needs` is a list of { ability = "Claw", rank = 3 } (duplicates are fine).
+-- Returns the beasts that teach two or more of them, each as Closest's
+-- entries plus `teaches` = { "Claw 3", "Swipe 3" } and `covers` =
+-- { ["Claw 3"] = true, ... }; tameable first, then most ranks, then
+-- closest. All of them,
+-- unless `limit` is given.
+function H.PetBeasts.Shared(needs, limit)
+	local byBeast, order = {}, {}
+	local seen = {}
+	for _, need in ipairs(needs or {}) do
+		local label = need.ability .. " " .. need.rank
+		local list = H.PetBeasts.DATA[need.ability] and H.PetBeasts.DATA[need.ability][need.rank]
+		if list and not seen[label] then
+			seen[label] = true
+			for _, entry in ipairs(list) do
+				-- The same beast is the same name in the same zone.
+				local name, zone = entry:match("^(.-)|%d+|%d+|(.+)$")
+				local id = name .. "|" .. zone
+				if not byBeast[id] then
+					byBeast[id] = { entry = entry, teaches = {}, covers = {} }
+					order[#order + 1] = id
+				end
+				local b = byBeast[id]
+				b.teaches[#b.teaches + 1] = label
+				b.covers[label] = true
+			end
+		end
+	end
+
+	local me
+	local results = {}
+	for _, id in ipairs(order) do
+		local b = byBeast[id]
+		if #b.teaches >= 2 then
+			me = me or here()
+			local r = describe(b.entry, me)
+			r.teaches, r.covers = b.teaches, b.covers
+			results[#results + 1] = r
+		end
+	end
+	-- Ones you can tame first, then the most ranks, then closest.
+	table.sort(results, function(a, b)
+		if a.sort[1] ~= b.sort[1] then return a.sort[1] < b.sort[1] end
+		if #a.teaches ~= #b.teaches then return #a.teaches > #b.teaches end
+		return closerFirst(a, b)
+	end)
+	if limit then
+		for i = #results, limit + 1, -1 do results[i] = nil end
+	end
+	return results
+end
+
+-- One trip, several ranks (the player's ask, 2026-12-23): even when no single
+-- beast teaches two of the ranks, one zone can hold different beasts that
+-- teach them (Felwood for most of four ranks), and that zone is worth the
+-- longer ride. Only beasts you can tame now count.
+-- Returns zones covering two or more of `needs`: { zone, teaches = {labels},
+-- covers = {label=true}, beasts = {label = {beast names}}, sort }; most
+-- ranks first, then closest. Zones are compared as listed (a dungeon counts
+-- as its own place, not as the zone it sits in).
+function H.PetBeasts.Zones(needs, limit)
+	local me = here()
+	local byZone, order = {}, {}
+	local seen = {}
+	for _, need in ipairs(needs or {}) do
+		local label = need.ability .. " " .. need.rank
+		local list = H.PetBeasts.DATA[need.ability] and H.PetBeasts.DATA[need.ability][need.rank]
+		if list and not seen[label] then
+			seen[label] = true
+			for _, entry in ipairs(list) do
+				local r = describe(entry, me)
+				if not r.note then -- tameable now
+					local z = byZone[r.zone]
+					if not z then
+						z = { zone = r.zone, teaches = {}, covers = {}, beasts = {}, sort = r.sort }
+						byZone[r.zone] = z
+						order[#order + 1] = r.zone
+					end
+					if not z.covers[label] then
+						z.covers[label] = true
+						z.teaches[#z.teaches + 1] = label
+						z.beasts[label] = {}
+					end
+					table.insert(z.beasts[label], r.name)
+				end
+			end
+		end
+	end
+
+	local results = {}
+	for _, zone in ipairs(order) do
+		if #byZone[zone].teaches >= 2 then results[#results + 1] = byZone[zone] end
+	end
+	table.sort(results, function(a, b)
+		if #a.teaches ~= #b.teaches then return #a.teaches > #b.teaches end
+		for i = 2, 3 do -- same zone / continent, then distance
+			if a.sort[i] ~= b.sort[i] then return a.sort[i] < b.sort[i] end
+		end
+		return a.zone < b.zone
+	end)
+	if limit then
+		for i = #results, limit + 1, -1 do results[i] = nil end
+	end
+	return results
 end
