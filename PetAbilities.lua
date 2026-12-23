@@ -480,17 +480,27 @@ local function addSharedTips(entries)
 	for i = #tips, 1, -1 do table.insert(entries, 1, tips[i]) end
 end
 
+-- Which pet the list shows (the pet buttons at the top; the player's ask,
+-- 2026-12-23): a roster key, or nil for all pets. Kept while the game runs.
+local selectedPet
+
+local function currentPetKey()
+	local family, petName = UnitCreatureFamily("pet"), UnitName("pet")
+	local petLevel = UnitLevel("pet")
+	if family and petName and petLevel and petLevel > 0 then return petKey(petName, family) end
+end
+
 -- The whole list: the pet that's out first (read live), then every other
--- pet Huntard has seen on this character, as last seen.
+-- pet Huntard has seen on this character, as last seen; only the selected
+-- pet's section when one is picked. Also returns the pets, for the buttons:
+-- { key, name, out }.
 local function listEntries()
-	local entries = {}
+	local entries, pets = {}, {}
 	local family, petLevel, petName = UnitCreatureFamily("pet"), UnitLevel("pet"), UnitName("pet")
-	local currentKey
-	if family and petName and petLevel and petLevel > 0 then
-		currentKey = petKey(petName, family)
+	local currentKey = currentPetKey()
+	if currentKey then
 		rememberPet()
-		addPetSection(entries, petName .. " (" .. family .. ", level " .. petLevel .. ") -- out now",
-			family, currentPetRows(), nil, petName)
+		pets[#pets + 1] = { key = currentKey, name = petName, out = true }
 	end
 
 	local others = {}
@@ -498,20 +508,33 @@ local function listEntries()
 		if key ~= currentKey then others[#others + 1] = { key = key, pet = pet } end
 	end
 	table.sort(others, function(a, b) return a.pet.name < b.pet.name end)
+	for _, o in ipairs(others) do pets[#pets + 1] = { key = o.key, name = o.pet.name } end
 
-	if not currentKey then
+	-- A picked pet that's gone (forgotten, abandoned) falls back to all.
+	local found = false
+	for _, p in ipairs(pets) do if p.key == selectedPet then found = true end end
+	if not found then selectedPet = nil end
+	local function shown(key) return selectedPet == nil or selectedPet == key end
+
+	if currentKey and shown(currentKey) then
+		addPetSection(entries, petName .. " (" .. family .. ", level " .. petLevel .. ") -- out now",
+			family, currentPetRows(), nil, petName)
+	end
+	if not currentKey and not selectedPet then
 		entries[#entries + 1] = { header = true, text = #others > 0
 			and "No pet out. Your other pets, as Huntard last saw them:"
 			or "No pet out, and Huntard hasn't seen your pets yet: summon each one once." }
 	end
 	for _, o in ipairs(others) do
-		local p = o.pet
-		addPetSection(entries,
-			p.name .. " (" .. p.family .. ", level " .. p.level .. ") -- not out, last seen " .. date("%b %d", p.seen),
-			p.family, abilityRows(p.family, p.level, p.known or {}, p.ranks or {}, false), o.key, p.name)
+		if shown(o.key) then
+			local p = o.pet
+			addPetSection(entries,
+				p.name .. " (" .. p.family .. ", level " .. p.level .. ") -- not out, last seen " .. date("%b %d", p.seen),
+				p.family, abilityRows(p.family, p.level, p.known or {}, p.ranks or {}, false), o.key, p.name)
+		end
 	end
 	addSharedTips(entries)
-	return entries
+	return entries, pets
 end
 
 local refreshList
@@ -634,11 +657,47 @@ end
 
 refreshList = function()
 	if not listFrame then return end
-	local entries = listEntries()
+	local entries, pets = listEntries()
 	local rows = {}
 	for _, e in ipairs(entries) do if not e.header then rows[#rows + 1] = e end end
 	listFrame.rowsShown = rows
-	local ROW_H, TOP = 26, 40
+
+	-- Pet buttons: [All] [pet out] [other pets...], wrapping onto more lines
+	-- when they don't fit. The picked one stays lit.
+	local BAR_Y, BTN_H, GAP = 40, 22, 6
+	local choices = { { key = nil, name = "All pets" } }
+	for _, p in ipairs(pets) do
+		choices[#choices + 1] = { key = p.key, name = p.out and (p.name .. " (out)") or p.name }
+	end
+	listFrame.petButtons = listFrame.petButtons or {}
+	local x, line = 16, 0
+	for i, c in ipairs(choices) do
+		local b = listFrame.petButtons[i]
+		if not b then
+			b = CreateFrame("Button", nil, listFrame, "UIPanelButtonTemplate")
+			listFrame.petButtons[i] = b
+		end
+		b:SetText(c.name)
+		local fs = b.GetFontString and b:GetFontString()
+		local textW = fs and fs.GetStringWidth and fs:GetStringWidth()
+		local w = math.max(70, (type(textW) == "number" and textW or #c.name * 7) + 24)
+		if x > 16 and x + w > LIST_W - 16 then x, line = 16, line + 1 end
+		b:SetSize(w, BTN_H)
+		b:ClearAllPoints()
+		b:SetPoint("TOPLEFT", listFrame, "TOPLEFT", x, -BAR_Y - line * (BTN_H + 4))
+		x = x + w + GAP
+		if c.key == selectedPet then b:LockHighlight() else b:UnlockHighlight() end
+		b:SetScript("OnClick", function()
+			selectedPet = c.key
+			GameTooltip:Hide()
+			refreshList()
+		end)
+		b:Show()
+	end
+	for i = #choices + 1, #listFrame.petButtons do listFrame.petButtons[i]:Hide() end
+
+	local ROW_H = 26
+	local TOP = BAR_Y + (line + 1) * (BTN_H + 4) + 8
 	for i, row in ipairs(entries) do
 		local r = listFrame.rows[i]
 		if not r then
@@ -748,15 +807,22 @@ function H.PetAbilities.ShowReminderList()
 		listFrame:SetScript("OnShow", refreshList)
 		-- Closing without answering counts as "Remind Me" (snoozed 24h) for
 		-- the pet that's out, so the window doesn't pop up again on every
-		-- login or level. Pets that aren't out are left as they are.
+		-- login or level. Pets that aren't out are left as they are. Read
+		-- fresh, not from the rows shown: another pet may be picked.
 		listFrame:SetScript("OnHide", function()
-			for _, row in ipairs(listFrame.rowsShown or {}) do
-				if row.pending and row.current then answer(row.key, row.rank, false) end
+			for _, row in ipairs(currentPetRows()) do
+				if row.pending then answer(row.key, row.rank, false) end
 			end
 		end)
 	end
 	listFrame:Show()
 	refreshList()
+end
+
+-- Opens the list on one pet (a roster key), e.g. the pet that's out.
+function H.PetAbilities.ShowReminderListFor(key)
+	selectedPet = key
+	if listFrame and listFrame:IsShown() then refreshList() else H.PetAbilities.ShowReminderList() end
 end
 
 -- The automatic check (pet level-up, login): if anything needs an answer,
@@ -765,7 +831,9 @@ checkPet = function()
 	rememberPet()
 	for _, row in ipairs(currentPetRows()) do
 		if row.pending then
-			if listFrame and listFrame:IsShown() then refreshList() else H.PetAbilities.ShowReminderList() end
+			-- Popping up on its own: show the pet that's out, where the new
+			-- reminder is.
+			H.PetAbilities.ShowReminderListFor(currentPetKey())
 			return
 		end
 	end
