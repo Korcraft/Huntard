@@ -215,6 +215,7 @@ local function printHelp()
 	print("  /huntard growltest    - show the dungeon Growl alert now and what the game says about Growl")
 	print("  /huntard petlist      - what each of your pets is missing (stabled ones as last seen), with your reminder answers and Undo")
 	print("  /huntard stabledebug  - with the stable master's window open: what the game says about your stable")
+	print("  /huntard trainingdebug - the pet ability ranks Huntard thinks YOU know, and what it read (open Beast Training first for the full picture)")
 	print("  /huntard talents      - list your talents and the game's trap/sting text, to see what talents change")
 	print("  /huntard petreminders - clear all pet ability Remind Me / Don't Remind Me history so popups re-evaluate fresh")
 	print("  /huntard pethealth N  - set the pet health alert threshold to N percent (10-75, currently "
@@ -317,6 +318,8 @@ SlashCmdList.HUNTARD = function(msg)
 		if H.TalentDump then H.TalentDump() end
 	elseif msg == "stabledebug" then
 		if H.PetAbilities and H.PetAbilities.StableDebug then H.PetAbilities.StableDebug() end
+	elseif msg == "trainingdebug" then
+		if H.PetAbilities and H.PetAbilities.TrainingDebug then H.PetAbilities.TrainingDebug() end
 	elseif msg == "growltest" then
 		if H.GrowlAlert then H.GrowlAlert.Test() end
 	elseif msg == "petlist" then

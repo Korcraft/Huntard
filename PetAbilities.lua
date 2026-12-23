@@ -201,6 +201,51 @@ local function rankNeeded(ability, petLevel, knownNames, knownRanks)
 	return nil
 end
 
+-- ---------------------------------------------------------------------------
+-- Ranks YOU know (the player's ask, 2026-12-23): a tamed rank you've already
+-- learned (from an earlier beast, for another pet) only needs teaching in
+-- Beast Training, not another tame. Huntard learns this two ways:
+--   - Beast Training window: on Forever it's the trainer window of the pet
+--     type, listing every ability rank you know (as WhatsTraining reads it on
+--     this client). Read each time it opens.
+--   - The "You have learned a new spell" system message when you learn one
+--     from a tamed beast (Forever puts a spell link in it). Skipped if the
+--     text comes back secret (can happen in combat); the next Beast Training
+--     visit catches it then.
+-- Saved per character; only tamed abilities from FAMILY_ABILITIES count.
+-- ---------------------------------------------------------------------------
+
+local TAMED_ABILITY = {}
+for _, list in pairs(FAMILY_ABILITIES) do
+	for _, ability in ipairs(list) do
+		if ability.method == METHOD_PET then TAMED_ABILITY[ability.name] = true end
+	end
+end
+
+local function learnedRanks()
+	H.db.learnedPetRanks = H.db.learnedPetRanks or {}
+	local char = (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?")
+	H.db.learnedPetRanks[char] = H.db.learnedPetRanks[char] or {}
+	return H.db.learnedPetRanks[char]
+end
+
+local function youKnow(abilityName, rank)
+	local ranks = learnedRanks()[abilityName]
+	return (ranks and rank and ranks[rank]) and true or false
+end
+
+-- Saves "you know `name` rank `rank`" if it's a tamed ability. True if new.
+local function noteLearned(name, rank)
+	if not (name and rank and TAMED_ABILITY[name]) then return false end
+	local all = learnedRanks()
+	all[name] = all[name] or {}
+	if all[name][rank] then return false end
+	all[name][rank] = true
+	return true
+end
+
+local function isSecret(v) return issecretvalue and issecretvalue(v) or false end
+
 local lastCheckedLevel
 local checkPet -- defined after the reminder list
 
@@ -316,11 +361,15 @@ local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent)
 				pending = true
 			end
 			local level = ability.levels[rank]
+			local tamed = ability.method == METHOD_PET
+			local known = tamed and youKnow(ability.name, rank)
+			local detail = known and " |cff80ff80(you know it: teach it)|r"
+				or (level and (" (pet level " .. level .. ")") or "")
 			rows[#rows + 1] = {
 				key = key, answered = state ~= nil, pending = pending or false,
-				text = ability.name .. " Rank " .. rank .. (level and (" (pet level " .. level .. ")") or "") .. " -- " .. status,
+				text = ability.name .. " Rank " .. rank .. detail .. " -- " .. status,
 				family = family, ability = ability.name, rank = rank, current = isCurrent,
-				tamed = ability.method == METHOD_PET, dismissed = dismissed or false,
+				tamed = tamed, known = known, dismissed = dismissed or false,
 			}
 		end
 	end
@@ -364,7 +413,7 @@ local function addSharedTips(entries)
 	if not (H.PetBeasts and H.PetBeasts.Shared) then return end
 	local needs, petsFor, petCount, seenPet = {}, {}, 0, {}
 	for _, e in ipairs(entries) do
-		if not e.header and e.tamed and e.rank and not e.dismissed then
+		if not e.header and e.tamed and e.rank and not e.dismissed and not e.known then
 			local label = needLabel(e)
 			needs[#needs + 1] = { ability = e.ability, rank = e.rank }
 			petsFor[label] = petsFor[label] or {}
@@ -474,6 +523,9 @@ function showWhereToLearn(owner, row)
 		GameTooltip:AddLine("Learn it from any pet trainer.", nil, nil, nil, true)
 	elseif not row.rank then
 		GameTooltip:AddLine("Rank unknown: summon this pet and reopen the list.", nil, nil, nil, true)
+	elseif youKnow(row.ability, row.rank) then
+		GameTooltip:AddLine("You already know this rank: no need to tame anything.", 0.5, 1, 0.5, true)
+		GameTooltip:AddLine("Summon this pet, open Beast Training (in your spellbook) and teach it.", nil, nil, nil, true)
 	else
 		-- (Called on its own line: "H.PetBeasts and Closest(...)" would keep
 		-- only the first return value and lose `total`.)
@@ -698,7 +750,176 @@ function H.PetAbilities.ForceCheck()
 	checkPet()
 end
 
+-- ---------------------------------------------------------------------------
+-- Reading what you know (see "Ranks YOU know" above).
+-- ---------------------------------------------------------------------------
+
+local learnLog = {} -- this session, newest last, for /huntard trainingdebug
+local function logLearn(s)
+	learnLog[#learnLog + 1] = date("%H:%M:%S") .. "  " .. s
+	if #learnLog > 30 then table.remove(learnLog, 1) end
+end
+
+local function rankFromText(sub)
+	if type(sub) ~= "string" or isSecret(sub) then return nil end
+	return tonumber(sub:match("(%d+)"))
+end
+
+-- Name and rank of a spell ID ("Claw", 7).
+local function spellNameRank(id)
+	local ok, name, sub = pcall(function()
+		local n, s
+		if C_Spell and C_Spell.GetSpellName then n = C_Spell.GetSpellName(id) elseif GetSpellInfo then n = (GetSpellInfo(id)) end
+		if C_Spell and C_Spell.GetSpellSubtext then s = C_Spell.GetSpellSubtext(id) elseif GetSpellSubtext then s = GetSpellSubtext(id) end
+		return n, s
+	end)
+	if not ok or isSecret(name) then return nil end
+	return name, rankFromText(sub)
+end
+
+local function afterLearned()
+	if listFrame and listFrame:IsShown() then refreshList() end
+end
+
+-- Is the trainer window that's open Beast Training? Unknown (old API) counts
+-- as yes: only tamed ability names are saved anyway, and no NPC trainer
+-- sells those.
+local function isBeastTraining()
+	if not (C_Trainer and C_Trainer.GetTrainerType and Enum and Enum.TrainerType and Enum.TrainerType.Pet) then return true end
+	local ok, kind = pcall(C_Trainer.GetTrainerType)
+	return ok and kind == Enum.TrainerType.Pet
+end
+
+-- Each line of the open trainer window as { name, rank, id, how }.
+local function trainerLines()
+	local out = {}
+	local okN, count = pcall(GetNumTrainerServices)
+	if not okN or type(count) ~= "number" then return out end
+	for i = 1, count do
+		local okI, name, sub = pcall(GetTrainerServiceInfo, i)
+		local line = { how = "service info" }
+		if okI and type(name) == "string" and not isSecret(name) then
+			line.name, line.rank = name, rankFromText(sub)
+		end
+		if not line.rank and C_TooltipInfo and C_TooltipInfo.GetTrainerService then
+			local okT, data = pcall(C_TooltipInfo.GetTrainerService, i)
+			if okT and type(data) == "table" and data.id then
+				line.id = data.id
+				local n, r = spellNameRank(data.id)
+				if r then line.name, line.rank, line.how = n or line.name, r, "spell " .. data.id end
+			end
+		end
+		out[#out + 1] = line
+	end
+	return out
+end
+
+local function readBeastTraining()
+	if not isBeastTraining() then return end
+	local added = {}
+	for _, line in ipairs(trainerLines()) do
+		if noteLearned(line.name, line.rank) then added[#added + 1] = line.name .. " " .. line.rank end
+	end
+	if #added > 0 then
+		logLearn("Beast Training window: new " .. table.concat(added, ", "))
+		afterLearned()
+	end
+end
+
+-- "You have learned a new spell: %s." and the like, as Lua patterns.
+local learnPatterns
+local function buildLearnPatterns()
+	learnPatterns = {}
+	for _, key in ipairs({ "ERR_LEARN_SPELL_S", "ERR_LEARN_ABILITY_S" }) do
+		local tmpl = _G[key]
+		if type(tmpl) == "string" then
+			local pat = tmpl:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("%%%%s", "(.+)")
+			learnPatterns[#learnPatterns + 1] = "^" .. pat .. "$"
+		end
+	end
+end
+
+local function onSystemMessage(msg)
+	if isSecret(msg) then
+		logLearn("system message: SECRET (unreadable, likely in combat)")
+		return
+	end
+	if type(msg) ~= "string" then return end
+	if not learnPatterns then buildLearnPatterns() end
+	local what
+	for _, pat in ipairs(learnPatterns) do
+		what = msg:match(pat)
+		if what then break end
+	end
+	if not what then return end
+	-- Forever sends a spell link; a plain "Claw (Rank 7)" works too.
+	local name, rank
+	local id = tonumber(what:match("|Hspell:(%d+)"))
+	if id then name, rank = spellNameRank(id) end
+	if not name then
+		local plain = what:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h", ""):gsub("|h", "")
+		name = plain:match("^%[?(.-)%]?%s*%(") or plain:match("^%[?(.-)%]?$")
+		rank = rank or rankFromText(plain:match("%((.-)%)"))
+	end
+	local new = noteLearned(name, rank)
+	logLearn("learned message: " .. msg:gsub("|", "||") .. " -> " .. tostring(name) .. " " .. tostring(rank)
+		.. (new and " (saved)" or (TAMED_ABILITY[name or ""] and " (already known)" or " (not a tamed pet ability)")))
+	if new then afterLearned() end
+end
+
+-- /huntard trainingdebug -- what Huntard knows about the ranks YOU know, the
+-- learn messages it saw this session, and (with Beast Training open) exactly
+-- what the window gives addons.
+function H.PetAbilities.TrainingDebug()
+	local lines = {}
+	local function add(s) lines[#lines + 1] = s end
+	add("Ranks you know (saved for this character):")
+	local names = {}
+	for name in pairs(learnedRanks()) do names[#names + 1] = name end
+	table.sort(names)
+	for _, name in ipairs(names) do
+		local ranks = {}
+		for r in pairs(learnedRanks()[name]) do ranks[#ranks + 1] = r end
+		table.sort(ranks)
+		add("  " .. name .. ": " .. table.concat(ranks, ", "))
+	end
+	if #names == 0 then add("  none yet: open Beast Training once") end
+	add("")
+	add("Learn patterns: " .. table.concat((function() if not learnPatterns then buildLearnPatterns() end return learnPatterns end)(), "   "))
+	add("")
+	add("This session:")
+	for _, s in ipairs(learnLog) do add("  " .. s) end
+	if #learnLog == 0 then add("  nothing seen yet") end
+	add("")
+	local open = ClassTrainerFrame and ClassTrainerFrame:IsShown()
+	add("Trainer window open: " .. tostring(open) .. ", Beast Training: " .. tostring(isBeastTraining()))
+	if C_Trainer and C_Trainer.GetTrainerType then
+		local ok, kind = pcall(C_Trainer.GetTrainerType)
+		add("C_Trainer.GetTrainerType(): " .. tostring(ok and kind) .. " (Pet = " .. tostring(Enum and Enum.TrainerType and Enum.TrainerType.Pet) .. ")")
+	end
+	if open then
+		for i, line in ipairs(trainerLines()) do
+			local okI, n, sub, kind = pcall(GetTrainerServiceInfo, i)
+			add(string.format("  %d: %s rank %s (via %s) | raw: %s | %s | %s", i, tostring(line.name), tostring(line.rank),
+				line.how, tostring(okI and n), tostring(okI and sub), tostring(okI and kind)))
+		end
+	end
+	H.ShowCopyableText("Huntard Beast Training debug", table.concat(lines, "\n"))
+end
+
 function H.PetAbilities.Init()
+	local learn = CreateFrame("Frame")
+	learn:RegisterEvent("TRAINER_SHOW")
+	learn:RegisterEvent("TRAINER_UPDATE")
+	learn:RegisterEvent("CHAT_MSG_SYSTEM")
+	learn:SetScript("OnEvent", function(_, event, msg)
+		if event == "CHAT_MSG_SYSTEM" then
+			pcall(onSystemMessage, msg)
+		else
+			pcall(readBeastTraining)
+		end
+	end)
+
 	local watch = CreateFrame("Frame")
 	watch:RegisterUnitEvent("UNIT_LEVEL", "pet")
 	watch:RegisterEvent("PLAYER_ENTERING_WORLD")
