@@ -328,6 +328,14 @@ local function rememberPet()
 	local knownNames, knownRanks = scanPetActionBar()
 	if not next(knownNames) then return end
 	lastPetKey = key
+	-- Ranks only go up: keep a higher one already saved (e.g. from the "your
+	-- pet has learned" message) when the spellbook hasn't caught up yet.
+	local old = roster()[key]
+	if old and old.ranks then
+		for name, r in pairs(old.ranks) do
+			if knownNames[name] and (not knownRanks[name] or knownRanks[name] < r) then knownRanks[name] = r end
+		end
+	end
 	roster()[key] = {
 		name = name, family = family, level = level,
 		known = knownNames, ranks = knownRanks, seen = time(),
@@ -826,17 +834,38 @@ local function readBeastTraining()
 	end
 end
 
--- "You have learned a new spell: %s." and the like, as Lua patterns.
+-- "You have learned a new spell: %s." and the like, as Lua patterns, plus
+-- the pet's own "Your pet has learned ..." (`pet` = true).
 local learnPatterns
 local function buildLearnPatterns()
 	learnPatterns = {}
-	for _, key in ipairs({ "ERR_LEARN_SPELL_S", "ERR_LEARN_ABILITY_S" }) do
+	local function add(key, pet)
 		local tmpl = _G[key]
 		if type(tmpl) == "string" then
 			local pat = tmpl:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("%%%%s", "(.+)")
-			learnPatterns[#learnPatterns + 1] = "^" .. pat .. "$"
+			learnPatterns[#learnPatterns + 1] = { pat = "^" .. pat .. "$", pet = pet, key = key }
 		end
 	end
+	add("ERR_LEARN_SPELL_S"); add("ERR_LEARN_ABILITY_S")
+	add("ERR_PET_LEARN_SPELL_S", true); add("ERR_PET_LEARN_ABILITY_S", true)
+	add("ERR_PET_SPELL_LEARNED_S", true)
+end
+
+-- The pet that's out just learned `name` rank `rank` (taught in Beast
+-- Training): write it into its saved copy right away, so stabling it
+-- straight after doesn't leave the old rank behind (the player hit this,
+-- 2026-12-23: Bite 7 taught, pet stabled, list still asked for Bite 7).
+local function notePetLearned(name, rank)
+	local family, petName = UnitCreatureFamily("pet"), UnitName("pet")
+	local key = (family and petName) and petKey(petName, family) or lastPetKey
+	local saved = key and roster()[key]
+	if not (saved and name) then return false end
+	saved.known = saved.known or {}
+	saved.ranks = saved.ranks or {}
+	saved.known[name] = true
+	if rank and (not saved.ranks[name] or rank > saved.ranks[name]) then saved.ranks[name] = rank end
+	saved.seen = time()
+	return true
 end
 
 local function onSystemMessage(msg)
@@ -846,12 +875,16 @@ local function onSystemMessage(msg)
 	end
 	if type(msg) ~= "string" then return end
 	if not learnPatterns then buildLearnPatterns() end
-	local what
-	for _, pat in ipairs(learnPatterns) do
-		what = msg:match(pat)
-		if what then break end
+	local what, forPet
+	for _, p in ipairs(learnPatterns) do
+		what = msg:match(p.pat)
+		if what then forPet = p.pet; break end
 	end
-	if not what then return end
+	if not what then
+		-- Unknown wording: keep any "learn" message for /huntard trainingdebug.
+		if msg:lower():find("learn") then logLearn("unmatched message: " .. msg:gsub("|", "||")) end
+		return
+	end
 	-- Forever sends a spell link; a plain "Claw (Rank 7)" works too.
 	local name, rank
 	local id = tonumber(what:match("|Hspell:(%d+)"))
@@ -861,10 +894,14 @@ local function onSystemMessage(msg)
 		name = plain:match("^%[?(.-)%]?%s*%(") or plain:match("^%[?(.-)%]?$")
 		rank = rank or rankFromText(plain:match("%((.-)%)"))
 	end
+	-- Teaching your pet a rank also means you know it.
 	local new = noteLearned(name, rank)
-	logLearn("learned message: " .. msg:gsub("|", "||") .. " -> " .. tostring(name) .. " " .. tostring(rank)
-		.. (new and " (saved)" or (TAMED_ABILITY[name or ""] and " (already known)" or " (not a tamed pet ability)")))
-	if new then afterLearned() end
+	local petSaved = forPet and notePetLearned(name, rank)
+	logLearn((forPet and "pet learned message: " or "learned message: ") .. msg:gsub("|", "||")
+		.. " -> " .. tostring(name) .. " " .. tostring(rank)
+		.. (petSaved and " (pet's copy updated)" or "")
+		.. (new and " (saved as known)" or (TAMED_ABILITY[name or ""] and " (already known)" or " (not a tamed pet ability)")))
+	if new or petSaved then afterLearned() end
 end
 
 -- /huntard trainingdebug -- what Huntard knows about the ranks YOU know, the
@@ -885,7 +922,9 @@ function H.PetAbilities.TrainingDebug()
 	end
 	if #names == 0 then add("  none yet: open Beast Training once") end
 	add("")
-	add("Learn patterns: " .. table.concat((function() if not learnPatterns then buildLearnPatterns() end return learnPatterns end)(), "   "))
+	if not learnPatterns then buildLearnPatterns() end
+	add("Learn patterns:")
+	for _, p in ipairs(learnPatterns) do add("  " .. p.key .. (p.pet and " (pet)" or "") .. ": " .. p.pat) end
 	add("")
 	add("This session:")
 	for _, s in ipairs(learnLog) do add("  " .. s) end
@@ -966,12 +1005,20 @@ function H.PetAbilities.Init()
 	-- Pet memory: save the pet a moment after it's summoned, after it learns
 	-- something (its bar changes), and after combat. The wait lets the pet
 	-- bar fill in, and a burst of events saves only once.
+	-- Teaching a new rank of an ability the pet already has doesn't change
+	-- its bar, so Beast Training (trainer window) and spell changes save it
+	-- too, right away as well as after the wait: you may stable the pet
+	-- within the two seconds.
 	local memory = CreateFrame("Frame")
 	memory:RegisterUnitEvent("UNIT_PET", "player")
 	memory:RegisterEvent("PET_BAR_UPDATE")
 	memory:RegisterEvent("PLAYER_REGEN_ENABLED")
+	memory:RegisterEvent("SPELLS_CHANGED")
+	memory:RegisterEvent("TRAINER_UPDATE")
+	memory:RegisterEvent("TRAINER_CLOSED")
 	local saveQueued = false
-	memory:SetScript("OnEvent", function()
+	memory:SetScript("OnEvent", function(_, event)
+		if event ~= "UNIT_PET" and event ~= "PLAYER_REGEN_ENABLED" then rememberPet() end
 		if saveQueued then return end
 		saveQueued = true
 		C_Timer.After(2, function()
