@@ -154,6 +154,46 @@ H.PetBeasts.DATA = {
 	},
 }
 
+-- Rare and elite beasts, by name. Petopia Forever marks these in the level
+-- text ("43 Rare", "56 Elite", "57-58 Rare Elite"); read 2026-12-23 (the
+-- player's ask: rares were offered with no warning that they may not be up).
+-- Rares spawn rarely and may be dead or camped; elites are much tougher to
+-- tame. Names not in DATA (other ranks/abilities) are harmless.
+H.PetBeasts.RARE = {}
+for _, name in ipairs({
+	-- Bite
+	"Timber", "Sri'Skulk", "Kackle", "Shanda the Spinner", "Strider Clutchmother", "Large Loch Crocolisk",
+	"Lupos", "Chatter", "Creepthess", "Leech Widow", "Naraxis", "Cranky Benj", "Barnabus", "Ripscale",
+	"Snarler", "Old Cliff Jumper", "Death Howl", "Rekk'tilac", "Sewer Beast", "Ironback", "Uhk'loc",
+	"Old Rusthowl",
+	-- Claw
+	"Ghostfang", "Matriarch Bristlefur", "Death Flayer", "Bjarn", "Vile Sting", "Old Grizzlegut",
+	"Mongress", "Clack the Reaver",
+	-- Swipe
+	"Mystmane",
+	-- Dash
+	"Broken Tooth", "Murderous Blisterpaw", "Grunter", "Ravage", "Rak'Shiri",
+}) do H.PetBeasts.RARE[name] = true end
+
+H.PetBeasts.ELITE = {}
+for _, name in ipairs({
+	"Strider Clutchmother", "Old Rusthowl", -- rare elites
+	"Mother Fang", "Ukorsbane", "Vulgara the Insatiable", "Kresh", "Besseleth", "Aku'mai Fisher",
+	"Ghamoo-ra", "Aku'mai Snapjaw", "Krek the Noxious", "Vilebranch Raiding Wolf",
+	"Elmpaw", "Ol' Sooty", "Skittering Crustacean", "Snapping Crustacean", "Barbed Crustacean",
+	"Chasm Crawler", "Venomlash Scorpid", "King Bangalash", "Ursius", "Head Scratcher",
+	"Scarlet Tracking Hound", "Bhag'thera", "Ombassa", "Zulian Panther",
+}) do H.PetBeasts.ELITE[name] = true end
+
+-- " [Rare]", " [Rare Elite]", " [Elite]" (coloured) or "", for display.
+function H.PetBeasts.Tag(name)
+	local rare, elite = H.PetBeasts.RARE[name], H.PetBeasts.ELITE[name]
+	if rare and elite then return " |cffc0c0ff[Rare Elite]|r" end
+	if rare then return " |cffc0c0ff[Rare]|r" end
+	if elite then return " |cffffa040[Elite]|r" end
+	return ""
+end
+
 -- The highest rank of `ability`, up to `maxRank`, that a beast at or below
 -- `level` teaches: 0 if none can be tamed yet, nil if the ability has no data
 -- here (then the caller doesn't cap it).
@@ -215,8 +255,9 @@ local function here()
 	return me
 end
 
--- One data entry as { name, min, max, zone, note, sort }. Sort key: can tame
--- it (beast level <= yours) first; then same zone, then same continent by
+-- One data entry as { name, min, max, zone, note, rare, elite, tag, sort }.
+-- Sort key: can tame it (beast level <= yours) first; then common before
+-- rare (a rare may not be up); then same zone, then same continent by
 -- distance, then the rest; then level.
 local function describe(entry, me)
 	local name, minL, maxL, zone = entry:match("^(.-)|(%d+)|(%d+)|(.+)$")
@@ -236,12 +277,14 @@ local function describe(entry, me)
 		end
 	end
 	if not tameable then r.note = "you need level " .. minL end
-	r.sort = { tameable and 0 or 1, group, dist, minL }
+	r.rare, r.elite = H.PetBeasts.RARE[name] or false, H.PetBeasts.ELITE[name] or false
+	r.tag = H.PetBeasts.Tag(name)
+	r.sort = { tameable and 0 or 1, r.rare and 1 or 0, group, dist, minL }
 	return r
 end
 
 local function closerFirst(a, b)
-	for i = 1, 4 do
+	for i = 1, 5 do
 		if a.sort[i] ~= b.sort[i] then return a.sort[i] < b.sort[i] end
 	end
 	return a.name < b.name
@@ -324,9 +367,11 @@ end
 -- teach them (Felwood for most of four ranks), and that zone is worth the
 -- longer ride. Only beasts you can tame now count.
 -- Returns zones covering two or more of `needs`: { zone, teaches = {labels},
--- covers = {label=true}, beasts = {label = {beast names}}, sort }; most
--- ranks first, then closest. Zones are compared as listed (a dungeon counts
--- as its own place, not as the zone it sits in).
+-- covers = {label=true}, beasts = {label = {beast names, common first}},
+-- rareOnly = {label=true when only rares there teach it}, sort }. Most ranks
+-- from common beasts first (a rank only a rare teaches may not be there when
+-- you arrive), then most ranks in all, then closest. Zones are compared as
+-- listed (a dungeon counts as its own place, not as the zone it sits in).
 function H.PetBeasts.Zones(needs, limit)
 	local me = here()
 	local byZone, order = {}, {}
@@ -341,7 +386,7 @@ function H.PetBeasts.Zones(needs, limit)
 				if not r.note then -- tameable now
 					local z = byZone[r.zone]
 					if not z then
-						z = { zone = r.zone, teaches = {}, covers = {}, beasts = {}, sort = r.sort }
+						z = { zone = r.zone, teaches = {}, covers = {}, beasts = {}, rareOnly = {}, sort = r.sort }
 						byZone[r.zone] = z
 						order[#order + 1] = r.zone
 					end
@@ -349,8 +394,14 @@ function H.PetBeasts.Zones(needs, limit)
 						z.covers[label] = true
 						z.teaches[#z.teaches + 1] = label
 						z.beasts[label] = {}
+						z.rareOnly[label] = true
 					end
-					table.insert(z.beasts[label], r.name)
+					if r.rare then
+						table.insert(z.beasts[label], r.name)
+					else
+						table.insert(z.beasts[label], 1, r.name) -- common ones first
+						z.rareOnly[label] = nil
+					end
 				end
 			end
 		end
@@ -358,11 +409,17 @@ function H.PetBeasts.Zones(needs, limit)
 
 	local results = {}
 	for _, zone in ipairs(order) do
-		if #byZone[zone].teaches >= 2 then results[#results + 1] = byZone[zone] end
+		local z = byZone[zone]
+		if #z.teaches >= 2 then
+			z.reliable = #z.teaches
+			for _ in pairs(z.rareOnly) do z.reliable = z.reliable - 1 end
+			results[#results + 1] = z
+		end
 	end
 	table.sort(results, function(a, b)
+		if a.reliable ~= b.reliable then return a.reliable > b.reliable end
 		if #a.teaches ~= #b.teaches then return #a.teaches > #b.teaches end
-		for i = 2, 3 do -- same zone / continent, then distance
+		for i = 3, 4 do -- same zone / continent, then distance
 			if a.sort[i] ~= b.sort[i] then return a.sort[i] < b.sort[i] end
 		end
 		return a.zone < b.zone

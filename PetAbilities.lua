@@ -437,11 +437,14 @@ local function addSharedTips(entries)
 	local tips = {}
 
 	-- "Claw 7, Swipe 4", naming the pets only when the list has more than one.
-	local function withPets(labels, sep)
+	-- `rareOnly` (optional): labels only a rare teaches there, tagged so.
+	local function withPets(labels, sep, rareOnly)
 		local parts = {}
 		for _, label in ipairs(labels) do
 			local pets = petsFor[label] or {}
-			parts[#parts + 1] = (petCount > 1 and #pets > 0) and (label .. " (" .. table.concat(pets, ", ") .. ")") or label
+			local part = (petCount > 1 and #pets > 0) and (label .. " (" .. table.concat(pets, ", ") .. ")") or label
+			if rareOnly and rareOnly[label] then part = part .. "|r |cffc0c0ff(rare only)|r|cff80c0ff" end
+			parts[#parts + 1] = part
 		end
 		return table.concat(parts, sep)
 	end
@@ -454,7 +457,7 @@ local function addSharedTips(entries)
 		for i = 1, math.min(MAX_SHARED_TIPS, #sharedZones) do
 			local z = sharedZones[i]
 			tips[#tips + 1] = { header = true, plain = true,
-				text = "    |cffffffff" .. z.zone .. "|r: |cff80c0ff" .. withPets(z.teaches, ", ")
+				text = "    |cffffffff" .. z.zone .. "|r: |cff80c0ff" .. withPets(z.teaches, ", ", z.rareOnly)
 					.. "|r (" .. #z.teaches .. " of the " .. wanted .. " you need)" }
 		end
 	end
@@ -464,7 +467,7 @@ local function addSharedTips(entries)
 		for i = 1, math.min(MAX_SHARED_TIPS, #sharedBeasts) do
 			local b = sharedBeasts[i]
 			local levels = b.min == b.max and tostring(b.min) or (b.min .. "-" .. b.max)
-			local text = "    |cffffffff" .. b.name .. "|r (" .. levels .. ") - " .. b.zone
+			local text = "    |cffffffff" .. b.name .. "|r" .. (b.tag or "") .. " (" .. levels .. ") - " .. b.zone
 				.. ": |cff80c0ff" .. withPets(b.teaches, " + ") .. "|r"
 			if b.note then text = text .. " |cffff6060(" .. b.note .. ")|r" end
 			tips[#tips + 1] = { header = true, plain = true, text = text }
@@ -543,6 +546,7 @@ function showWhereToLearn(owner, row)
 
 		-- Beasts that teach this rank AND other ranks your pets need.
 		local label = needLabel(row)
+		local anyTagged = false -- a rare/elite was shown: explain the tags at the end
 		local alsoFor = {} -- beast name|zone -> "Swipe 3 + Dash 2"
 		local shared = {}
 		for _, b in ipairs(sharedBeasts) do
@@ -559,7 +563,8 @@ function showWhereToLearn(owner, row)
 			for i = 1, math.min(4, #shared) do
 				local b = shared[i]
 				local levels = b.min == b.max and tostring(b.min) or (b.min .. "-" .. b.max)
-				local line = b.name .. " (" .. levels .. ") - " .. b.zone .. " |cff80c0ff+ " .. b.also .. "|r"
+				local line = b.name .. (b.tag or "") .. " (" .. levels .. ") - " .. b.zone .. " |cff80c0ff+ " .. b.also .. "|r"
+				if b.rare or b.elite then anyTagged = true end
 				if b.note then line = line .. " |cffff6060(" .. b.note .. ")|r" end
 				GameTooltip:AddLine(line, 1, 0.82, 0)
 			end
@@ -572,7 +577,8 @@ function showWhereToLearn(owner, row)
 			GameTooltip:AddLine("Tame one of these, learn it, then teach your pet (Beast Training):", nil, nil, nil, true)
 			for _, b in ipairs(beasts) do
 				local levels = b.min == b.max and tostring(b.min) or (b.min .. "-" .. b.max)
-				local line = b.name .. " (" .. levels .. ") - " .. b.zone
+				local line = b.name .. (b.tag or "") .. " (" .. levels .. ") - " .. b.zone
+				if b.rare or b.elite then anyTagged = true end
 				local also = alsoFor[b.name .. "|" .. b.zone]
 				if also then line = line .. " |cff80c0ff+ " .. also .. "|r" end
 				if b.note then
@@ -596,13 +602,26 @@ function showWhereToLearn(owner, row)
 					local others = {}
 					for _, l in ipairs(z.teaches) do if l ~= label then others[#others + 1] = l end end
 					local names = {}
-					for n = 1, math.min(2, #z.beasts[label]) do names[n] = z.beasts[label][n] end
+					for n = 1, math.min(2, #z.beasts[label]) do
+						local name = z.beasts[label][n]
+						names[n] = name .. (H.PetBeasts.Tag and H.PetBeasts.Tag(name) or "")
+						if H.PetBeasts.RARE and (H.PetBeasts.RARE[name] or H.PetBeasts.ELITE[name]) then anyTagged = true end
+					end
 					if #z.beasts[label] > 2 then names[#names + 1] = "..." end
+					local otherText = {}
+					for _, l in ipairs(others) do
+						otherText[#otherText + 1] = l .. (z.rareOnly and z.rareOnly[l] and " (rare only)" or "")
+					end
 					GameTooltip:AddLine(z.zone .. " (" .. table.concat(names, ", ") .. ") |cff80c0ffalso has "
-						.. table.concat(others, ", ") .. "|r", 1, 0.82, 0, true)
+						.. table.concat(otherText, ", ") .. "|r", 1, 0.82, 0, true)
 				end
 			end
-			GameTooltip:AddLine("Closest first. Source: Petopia Forever.", 0.6, 0.6, 0.6)
+			if anyTagged then
+				GameTooltip:AddLine(" ")
+				GameTooltip:AddLine("|cffc0c0ff[Rare]|r spawns rarely and may be dead or already tamed: listed after common beasts. "
+					.. "|cffffa040[Elite]|r is much tougher: bring help.", 0.8, 0.8, 0.8, true)
+			end
+			GameTooltip:AddLine("Closest first, common before rare. Source: Petopia Forever.", 0.6, 0.6, 0.6)
 		end
 	end
 	GameTooltip:Show()
