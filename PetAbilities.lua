@@ -260,7 +260,7 @@ local checkPet -- defined after the reminder list
 -- ---------------------------------------------------------------------------
 
 local listFrame
-local LIST_W = 720
+local LIST_W = 800
 
 -- Checks your current pet first: a reminder it no longer needs (you've
 -- trained it since) is dropped, and each one it still needs gets the rank
@@ -342,10 +342,24 @@ local function rememberPet()
 	}
 end
 
+-- "Remind me when this pet reaches level X" (the player's ask, 2026-12-23):
+-- per pet (roster key) and ability, unlike the answers below, since pets of
+-- one family level separately. Saved per character: [rosterKey][ability] = level.
+local function levelReminders(rosterKey)
+	H.db.petLevelReminders = H.db.petLevelReminders or {}
+	local char = (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?")
+	local all = H.db.petLevelReminders
+	all[char] = all[char] or {}
+	if not rosterKey then return {} end
+	all[char][rosterKey] = all[char][rosterKey] or {}
+	return all[char][rosterKey]
+end
+
 -- One row per ability the pet should have but doesn't, at the rank you can
 -- get, each with your answer to its reminder if you gave one. Answers are
--- per family + ability, so two bears share them.
-local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent)
+-- per family + ability, so two bears share them; a level reminder is per pet
+-- and comes first.
+local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent, rosterKey)
 	local rows = {}
 	for _, ability in ipairs(FAMILY_ABILITIES[family] or {}) do
 		local rank = rankNeeded(ability, petLevel, knownNames, knownRanks)
@@ -355,7 +369,18 @@ local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent)
 			-- pending = needs an answer now (new, or its snooze ran out); these
 			-- are what make the window pop up on its own.
 			local status, pending, dismissed
-			if not state or (state.rank and rank > state.rank) then
+			local atLevel = rosterKey and levelReminders(rosterKey)[ability.name]
+			if atLevel and petLevel >= atLevel then
+				-- The level is reached: ask again, whatever was answered before.
+				levelReminders(rosterKey)[ability.name] = nil
+				atLevel = nil
+				dbState()[key] = nil
+				state = nil
+			end
+			if atLevel then
+				status = "until pet level " .. atLevel
+				state = state or { level = atLevel } -- counts as answered (Undo clears it)
+			elseif not state or (state.rank and rank > state.rank) then
 				status = "|cff80ff80new|r"
 				state = nil
 				pending = true
@@ -378,6 +403,7 @@ local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent)
 				text = ability.name .. " Rank " .. rank .. detail .. " -- " .. status,
 				family = family, ability = ability.name, rank = rank, current = isCurrent,
 				tamed = tamed, known = known, dismissed = dismissed or false,
+				rosterKey = rosterKey, petLevel = petLevel, atLevel = atLevel,
 			}
 		end
 	end
@@ -390,7 +416,8 @@ local function currentPetRows()
 	if not (family and petLevel and petLevel > 0 and FAMILY_ABILITIES[family]) then return {} end
 	syncWithPet()
 	local knownNames, knownRanks = scanPetActionBar()
-	return abilityRows(family, petLevel, knownNames, knownRanks, true)
+	local petName = UnitName("pet")
+	return abilityRows(family, petLevel, knownNames, knownRanks, true, petName and petKey(petName, family))
 end
 
 local function addPetSection(entries, heading, family, rows, forgetKey, petName)
@@ -530,7 +557,7 @@ local function listEntries()
 			local p = o.pet
 			addPetSection(entries,
 				p.name .. " (" .. p.family .. ", level " .. p.level .. ") -- not out, last seen " .. date("%b %d", p.seen),
-				p.family, abilityRows(p.family, p.level, p.known or {}, p.ranks or {}, false), o.key, p.name)
+				p.family, abilityRows(p.family, p.level, p.known or {}, p.ranks or {}, false, o.key), o.key, p.name)
 		end
 	end
 	addSharedTips(entries)
@@ -650,9 +677,71 @@ function showWhereToLearn(owner, row)
 	GameTooltip:Show()
 end
 
-local function undo(key)
+local function undo(key, row)
 	dbState()[key] = nil
+	if row and row.rosterKey then levelReminders(row.rosterKey)[row.ability] = nil end
 	refreshList()
+end
+
+-- The Level... button: a small box inside the list window (a StaticPopup
+-- could open behind it, both being DIALOG strata) asking for the pet level
+-- to remind at. Accepts a level above the pet's current one, up to the cap.
+local levelBox
+local function askLevel(row)
+	if not levelBox then
+		levelBox = CreateFrame("Frame", nil, listFrame)
+		levelBox:SetSize(340, 110)
+		levelBox:SetPoint("CENTER")
+		levelBox:SetFrameLevel((listFrame:GetFrameLevel() or 1) + 20)
+		levelBox:EnableMouse(true)
+		local bg = levelBox:CreateTexture(nil, "BACKGROUND")
+		bg:SetAllPoints()
+		bg:SetColorTexture(0.12, 0.12, 0.12, 1)
+		local edge = levelBox:CreateTexture(nil, "BORDER")
+		edge:SetPoint("TOPLEFT", -2, 2); edge:SetPoint("BOTTOMRIGHT", 2, -2)
+		edge:SetColorTexture(1, 0.82, 0, 0.6)
+		levelBox.label = levelBox:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		levelBox.label:SetPoint("TOP", 0, -12)
+		levelBox.label:SetWidth(310)
+		levelBox.input = CreateFrame("EditBox", nil, levelBox, "InputBoxTemplate")
+		levelBox.input:SetSize(50, 22)
+		levelBox.input:SetPoint("TOP", levelBox.label, "BOTTOM", 0, -8)
+		levelBox.input:SetAutoFocus(true)
+		levelBox.input:SetNumeric(true)
+		levelBox.input:SetMaxLetters(2)
+		levelBox.error = levelBox:CreateFontString(nil, "OVERLAY", "GameFontRedSmall")
+		levelBox.error:SetPoint("TOP", levelBox.input, "BOTTOM", 0, -2)
+		levelBox.ok = CreateFrame("Button", nil, levelBox, "UIPanelButtonTemplate")
+		levelBox.ok:SetSize(80, 22)
+		levelBox.ok:SetPoint("BOTTOMRIGHT", levelBox, "BOTTOM", -4, 10)
+		levelBox.ok:SetText("OK")
+		local cancel = CreateFrame("Button", nil, levelBox, "UIPanelButtonTemplate")
+		cancel:SetSize(80, 22)
+		cancel:SetPoint("BOTTOMLEFT", levelBox, "BOTTOM", 4, 10)
+		cancel:SetText("Cancel")
+		cancel:SetScript("OnClick", function() levelBox:Hide() end)
+		levelBox.input:SetScript("OnEscapePressed", function() levelBox:Hide() end)
+		levelBox.input:SetScript("OnEnterPressed", function() levelBox.ok:Click() end)
+	end
+	local cap = (GetMaxPlayerLevel and GetMaxPlayerLevel()) or 60
+	local current = row.petLevel or 0
+	levelBox.label:SetText("Remind me about " .. row.ability .. " when " .. (row.pet or "this pet")
+		.. " reaches level (now " .. current .. "):")
+	levelBox.error:SetText("")
+	levelBox.input:SetText(row.atLevel and tostring(row.atLevel) or tostring(math.min(cap, current + 1)))
+	levelBox.input:HighlightText()
+	levelBox.ok:SetScript("OnClick", function()
+		local lvl = tonumber(levelBox.input:GetText())
+		if not lvl or lvl <= current or lvl > cap then
+			levelBox.error:SetText("Enter a level from " .. math.min(cap, current + 1) .. " to " .. cap .. ".")
+			return
+		end
+		levelReminders(row.rosterKey)[row.ability] = lvl
+		levelBox:Hide()
+		refreshList()
+	end)
+	levelBox:Show()
+	levelBox.input:SetFocus()
 end
 
 refreshList = function()
@@ -721,9 +810,13 @@ refreshList = function()
 			r.button:SetSize(70, 22)
 			r.button:SetPoint("RIGHT", 0, 0)
 			r.button:SetText("Undo")
+			r.level = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
+			r.level:SetSize(70, 22)
+			r.level:SetPoint("RIGHT", r.remind, "LEFT", -6, 0)
+			r.level:SetText("Level...")
 			r.info = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
 			r.info:SetSize(56, 22)
-			r.info:SetPoint("RIGHT", r.remind, "LEFT", -6, 0)
+			r.info:SetPoint("RIGHT", r.level, "LEFT", -6, 0)
 			r.info:SetText("Info")
 			H.PetAbilities.MakeInfoToggle(r.info)
 			r.forget = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
@@ -737,7 +830,7 @@ refreshList = function()
 		if row.header then
 			r.text:SetWidth(LIST_W - 32 - 80)
 			r.text:SetText(row.plain and row.text or ("|cffffd100" .. row.text .. "|r"))
-			r.remind:Hide(); r.dont:Hide(); r.button:Hide(); r.info:Hide()
+			r.remind:Hide(); r.dont:Hide(); r.button:Hide(); r.info:Hide(); r.level:Hide()
 			r.info.row = nil
 			r.forget:SetShown(row.forgetKey ~= nil)
 			r.forget:SetScript("OnClick", function()
@@ -745,15 +838,17 @@ refreshList = function()
 				refreshList()
 			end)
 		else
-			r.text:SetWidth(LIST_W - 32 - 290)
+			r.text:SetWidth(LIST_W - 32 - 366)
 			r.text:SetText("    " .. row.text)
 			r.forget:Hide()
 			r.info:Show()
+			r.level:SetShown(row.rosterKey ~= nil)
+			r.level:SetScript("OnClick", function() askLevel(row) end)
 			r.remind:SetScript("OnClick", function() answer(row.key, row.rank, false); refreshList() end)
 			r.dont:SetScript("OnClick", function() answer(row.key, row.rank, true); refreshList() end)
 			r.remind:SetShown(row.pending)
 			r.dont:SetShown(row.pending)
-			r.button:SetScript("OnClick", function() undo(row.key) end)
+			r.button:SetScript("OnClick", function() undo(row.key, row) end)
 			r.button:SetShown(not row.pending)
 			r.button:SetEnabled(row.answered)
 			if r.info.row and r.info.row.key ~= row.key and GameTooltip:IsOwned(r.info) then GameTooltip:Hide() end
@@ -795,7 +890,10 @@ function H.PetAbilities.ShowReminderList()
 		listFrame.undoAll:SetScript("OnClick", function()
 			-- Only the rows shown (your pets' families); other answers stay.
 			local state = dbState()
-			for _, row in ipairs(listFrame.rowsShown or {}) do state[row.key] = nil end
+			for _, row in ipairs(listFrame.rowsShown or {}) do
+				state[row.key] = nil
+				if row.rosterKey then levelReminders(row.rosterKey)[row.ability] = nil end
+			end
 			refreshList()
 		end)
 		local close = CreateFrame("Button", nil, listFrame, "UIPanelButtonTemplate")
@@ -810,6 +908,7 @@ function H.PetAbilities.ShowReminderList()
 		-- login or level. Pets that aren't out are left as they are. Read
 		-- fresh, not from the rows shown: another pet may be picked.
 		listFrame:SetScript("OnHide", function()
+			if levelBox then levelBox:Hide() end
 			for _, row in ipairs(currentPetRows()) do
 				if row.pending then answer(row.key, row.rank, false) end
 			end
