@@ -158,8 +158,23 @@ end
 -- /huntard petlist are the same window (the player's call, 2026-12-07).
 -- The answer is saved with the rank it was about, so a newer rank unlocking
 -- later asks again even after "Don't Remind Me".
-local function answer(key, rank, dismissed)
-	dbState()[key] = { lastShown = time(), dismissed = dismissed, rank = rank }
+-- seconds: how long "Remind Me" snoozes it (the picker's 24h / 48h / 1 week);
+-- nil means the old default, 24 hours.
+local function answer(key, rank, dismissed, seconds)
+	local now = time()
+	dbState()[key] = { lastShown = now, dismissed = dismissed, rank = rank,
+		untilTime = seconds and (now + seconds) or nil }
+end
+
+-- When a snooze runs out (nil: not snoozed, e.g. "Don't Remind Me").
+local function snoozeEnds(state)
+	if not state or state.dismissed then return nil end
+	return state.untilTime or (state.lastShown and state.lastShown + REMIND_INTERVAL)
+end
+
+local function whenText(t)
+	local fmt = (t - time() > 6 * 24 * 60 * 60) and "%a %d %b %H:%M" or "%a %H:%M"
+	return date(fmt, t)
 end
 
 local showWhereToLearn -- defined with the reminder list below
@@ -253,7 +268,7 @@ local checkPet -- defined after the reminder list
 -- The reminder list (/huntard petlist, the button in Huntard's settings, and
 -- the automatic popup -- all the same window): what the pet you have out is
 -- missing right now (rebuilt each time it opens). Each new reminder gets
---   "Remind Me"       -> snoozed for 24 hours
+--   "Remind Me"       -> a picker: 24 hours, 48 hours, 1 week and/or a pet level
 --   "Don't Remind Me" -> never again (until a newer rank unlocks)
 -- and an answered one gets Undo, which forgets the answer so the reminder
 -- shows again next check.
@@ -377,8 +392,14 @@ local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent, 
 				dbState()[key] = nil
 				state = nil
 			end
+			-- A time and a level can both be picked: whichever comes first.
+			local ends = snoozeEnds(state)
+			if atLevel and ends and time() >= ends then
+				levelReminders(rosterKey)[ability.name] = nil -- the time came first
+				atLevel = nil
+			end
 			if atLevel then
-				status = "until pet level " .. atLevel
+				status = "until pet level " .. atLevel .. (ends and (" or " .. whenText(ends)) or "")
 				state = state or { level = atLevel } -- counts as answered (Undo clears it)
 			elseif not state or (state.rank and rank > state.rank) then
 				status = "|cff80ff80new|r"
@@ -387,8 +408,8 @@ local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent, 
 			elseif state.dismissed then
 				status = "|cffff6060never remind|r"
 				dismissed = true
-			elseif state.lastShown and time() - state.lastShown < REMIND_INTERVAL then
-				status = "snoozed until " .. date("%a %H:%M", state.lastShown + REMIND_INTERVAL)
+			elseif ends and time() < ends then
+				status = "snoozed until " .. whenText(ends)
 			else
 				status = "|cff80ff80snooze over|r"
 				pending = true
@@ -683,65 +704,133 @@ local function undo(key, row)
 	refreshList()
 end
 
--- The Level... button: a small box inside the list window (a StaticPopup
--- could open behind it, both being DIALOG strata) asking for the pet level
--- to remind at. Accepts a level above the pet's current one, up to the cap.
-local levelBox
-local function askLevel(row)
-	if not levelBox then
-		levelBox = CreateFrame("Frame", nil, listFrame)
-		levelBox:SetSize(340, 110)
-		levelBox:SetPoint("CENTER")
-		levelBox:SetFrameLevel((listFrame:GetFrameLevel() or 1) + 20)
-		levelBox:EnableMouse(true)
-		local bg = levelBox:CreateTexture(nil, "BACKGROUND")
+-- The Remind Me picker (the player's ask, 2026-12-24): a small box inside the
+-- list window (a StaticPopup could open behind it, both being DIALOG strata)
+-- with tick boxes for 24 hours, 48 hours, 1 week and "when the pet reaches
+-- level X". The times are one choice (ticking one unticks the others); a
+-- level can go with a time, and whichever comes first brings it back.
+local REMIND_TIMES = {
+	{ text = "In 24 hours", seconds = 24 * 60 * 60 },
+	{ text = "In 48 hours", seconds = 48 * 60 * 60 },
+	{ text = "In 1 week", seconds = 7 * 24 * 60 * 60 },
+}
+local remindBox
+local function tickBox(parent, label)
+	local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+	cb:SetSize(26, 26)
+	cb.label = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	cb.label:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+	cb.label:SetText(label)
+	return cb
+end
+local function askRemind(row)
+	if not remindBox then
+		local box = CreateFrame("Frame", nil, listFrame)
+		remindBox = box
+		box:SetSize(360, 236)
+		box:SetPoint("CENTER")
+		box:SetFrameLevel((listFrame:GetFrameLevel() or 1) + 20)
+		box:EnableMouse(true)
+		local bg = box:CreateTexture(nil, "BACKGROUND")
 		bg:SetAllPoints()
 		bg:SetColorTexture(0.12, 0.12, 0.12, 1)
-		local edge = levelBox:CreateTexture(nil, "BORDER")
+		local edge = box:CreateTexture(nil, "BORDER")
 		edge:SetPoint("TOPLEFT", -2, 2); edge:SetPoint("BOTTOMRIGHT", 2, -2)
 		edge:SetColorTexture(1, 0.82, 0, 0.6)
-		levelBox.label = levelBox:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		levelBox.label:SetPoint("TOP", 0, -12)
-		levelBox.label:SetWidth(310)
-		levelBox.input = CreateFrame("EditBox", nil, levelBox, "InputBoxTemplate")
-		levelBox.input:SetSize(50, 22)
-		levelBox.input:SetPoint("TOP", levelBox.label, "BOTTOM", 0, -8)
-		levelBox.input:SetAutoFocus(true)
-		levelBox.input:SetNumeric(true)
-		levelBox.input:SetMaxLetters(2)
-		levelBox.error = levelBox:CreateFontString(nil, "OVERLAY", "GameFontRedSmall")
-		levelBox.error:SetPoint("TOP", levelBox.input, "BOTTOM", 0, -2)
-		levelBox.ok = CreateFrame("Button", nil, levelBox, "UIPanelButtonTemplate")
-		levelBox.ok:SetSize(80, 22)
-		levelBox.ok:SetPoint("BOTTOMRIGHT", levelBox, "BOTTOM", -4, 10)
-		levelBox.ok:SetText("OK")
-		local cancel = CreateFrame("Button", nil, levelBox, "UIPanelButtonTemplate")
+		box.label = box:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		box.label:SetPoint("TOP", 0, -12)
+		box.label:SetWidth(330)
+		box.times = {}
+		for i, t in ipairs(REMIND_TIMES) do
+			local cb = tickBox(box, t.text)
+			cb:SetPoint("TOPLEFT", 24, -38 - (i - 1) * 28)
+			cb:SetScript("OnClick", function(self)
+				if self:GetChecked() then
+					for _, other in ipairs(box.times) do
+						if other ~= self then other:SetChecked(false) end
+					end
+				end
+				box.error:SetText("")
+			end)
+			box.times[i] = cb
+		end
+		box.level = tickBox(box, "")
+		box.level:SetPoint("TOPLEFT", 24, -38 - #REMIND_TIMES * 28)
+		box.level:SetScript("OnClick", function() box.error:SetText("") end)
+		box.input = CreateFrame("EditBox", nil, box, "InputBoxTemplate")
+		box.input:SetSize(36, 22)
+		box.input:SetPoint("LEFT", box.level.label, "RIGHT", 10, 0)
+		box.input:SetAutoFocus(false)
+		box.input:SetNumeric(true)
+		box.input:SetMaxLetters(2)
+		-- Typing a level ticks its box.
+		box.input:SetScript("OnTextChanged", function(self, userInput)
+			if userInput then box.level:SetChecked(true); box.error:SetText("") end
+		end)
+		box.hint = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		box.hint:SetPoint("TOPLEFT", box.level, "BOTTOMLEFT", 4, -6)
+		box.hint:SetWidth(310)
+		box.hint:SetJustifyH("LEFT")
+		box.hint:SetText("Tick a time, a level, or both: whichever comes first.")
+		box.error = box:CreateFontString(nil, "OVERLAY", "GameFontRedSmall")
+		box.error:SetPoint("TOPLEFT", box.hint, "BOTTOMLEFT", 0, -4)
+		box.error:SetWidth(310)
+		box.error:SetJustifyH("LEFT")
+		box.ok = CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
+		box.ok:SetSize(80, 22)
+		box.ok:SetPoint("BOTTOMRIGHT", box, "BOTTOM", -4, 10)
+		box.ok:SetText("OK")
+		local cancel = CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
 		cancel:SetSize(80, 22)
-		cancel:SetPoint("BOTTOMLEFT", levelBox, "BOTTOM", 4, 10)
+		cancel:SetPoint("BOTTOMLEFT", box, "BOTTOM", 4, 10)
 		cancel:SetText("Cancel")
-		cancel:SetScript("OnClick", function() levelBox:Hide() end)
-		levelBox.input:SetScript("OnEscapePressed", function() levelBox:Hide() end)
-		levelBox.input:SetScript("OnEnterPressed", function() levelBox.ok:Click() end)
+		cancel:SetScript("OnClick", function() box:Hide() end)
+		box.input:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+		box.input:SetScript("OnEnterPressed", function() box.ok:Click() end)
 	end
+	local box = remindBox
 	local cap = (GetMaxPlayerLevel and GetMaxPlayerLevel()) or 60
 	local current = row.petLevel or 0
-	levelBox.label:SetText("Remind me about " .. row.ability .. " when " .. (row.pet or "this pet")
-		.. " reaches level (now " .. current .. "):")
-	levelBox.error:SetText("")
-	levelBox.input:SetText(row.atLevel and tostring(row.atLevel) or tostring(math.min(cap, current + 1)))
-	levelBox.input:HighlightText()
-	levelBox.ok:SetScript("OnClick", function()
-		local lvl = tonumber(levelBox.input:GetText())
-		if not lvl or lvl <= current or lvl > cap then
-			levelBox.error:SetText("Enter a level from " .. math.min(cap, current + 1) .. " to " .. cap .. ".")
+	local petName = row.pet or "this pet"
+	box.label:SetText("Remind me about " .. row.ability .. " Rank " .. row.rank .. " (" .. petName .. "):")
+	box.error:SetText("")
+	for i, cb in ipairs(box.times) do cb:SetChecked(i == 1) end -- 24 hours, as before
+	-- A level needs to know which pet; pets the list only knows by family can't.
+	local canLevel = row.rosterKey ~= nil and current < cap
+	box.level:SetChecked(false)
+	box.level:SetEnabled(canLevel)
+	box.level.label:SetText("When " .. petName .. " reaches level")
+	box.level.label:SetTextColor(canLevel and 1 or 0.5, canLevel and 1 or 0.5, canLevel and 1 or 0.5)
+	box.input:SetShown(canLevel)
+	box.input:SetText(tostring(math.min(cap, current + 1)))
+	box.input:ClearFocus()
+	box.ok:SetScript("OnClick", function()
+		local seconds
+		for i, cb in ipairs(box.times) do
+			if cb:GetChecked() then seconds = REMIND_TIMES[i].seconds end
+		end
+		local lvl
+		if canLevel and box.level:GetChecked() then
+			lvl = tonumber(box.input:GetText())
+			if not lvl or lvl <= current or lvl > cap then
+				box.error:SetText("Pick a level from " .. math.min(cap, current + 1) .. " to " .. cap .. ".")
+				return
+			end
+		end
+		if not seconds and not lvl then
+			box.error:SetText("Tick at least one box.")
 			return
 		end
-		levelReminders(row.rosterKey)[row.ability] = lvl
-		levelBox:Hide()
+		if seconds then
+			answer(row.key, row.rank, false, seconds)
+		else
+			dbState()[row.key] = nil -- level only: no time limit
+		end
+		if row.rosterKey then levelReminders(row.rosterKey)[row.ability] = lvl end
+		box:Hide()
 		refreshList()
 	end)
-	levelBox:Show()
-	levelBox.input:SetFocus()
+	box:Show()
 end
 
 refreshList = function()
@@ -810,13 +899,9 @@ refreshList = function()
 			r.button:SetSize(70, 22)
 			r.button:SetPoint("RIGHT", 0, 0)
 			r.button:SetText("Undo")
-			r.level = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
-			r.level:SetSize(70, 22)
-			r.level:SetPoint("RIGHT", r.remind, "LEFT", -6, 0)
-			r.level:SetText("Level...")
 			r.info = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
 			r.info:SetSize(56, 22)
-			r.info:SetPoint("RIGHT", r.level, "LEFT", -6, 0)
+			r.info:SetPoint("RIGHT", r.remind, "LEFT", -6, 0)
 			r.info:SetText("Info")
 			H.PetAbilities.MakeInfoToggle(r.info)
 			r.forget = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
@@ -830,7 +915,7 @@ refreshList = function()
 		if row.header then
 			r.text:SetWidth(LIST_W - 32 - 80)
 			r.text:SetText(row.plain and row.text or ("|cffffd100" .. row.text .. "|r"))
-			r.remind:Hide(); r.dont:Hide(); r.button:Hide(); r.info:Hide(); r.level:Hide()
+			r.remind:Hide(); r.dont:Hide(); r.button:Hide(); r.info:Hide()
 			r.info.row = nil
 			r.forget:SetShown(row.forgetKey ~= nil)
 			r.forget:SetScript("OnClick", function()
@@ -838,13 +923,11 @@ refreshList = function()
 				refreshList()
 			end)
 		else
-			r.text:SetWidth(LIST_W - 32 - 366)
+			r.text:SetWidth(LIST_W - 32 - 296)
 			r.text:SetText("    " .. row.text)
 			r.forget:Hide()
 			r.info:Show()
-			r.level:SetShown(row.rosterKey ~= nil)
-			r.level:SetScript("OnClick", function() askLevel(row) end)
-			r.remind:SetScript("OnClick", function() answer(row.key, row.rank, false); refreshList() end)
+			r.remind:SetScript("OnClick", function() askRemind(row) end)
 			r.dont:SetScript("OnClick", function() answer(row.key, row.rank, true); refreshList() end)
 			r.remind:SetShown(row.pending)
 			r.dont:SetShown(row.pending)
@@ -903,12 +986,12 @@ function H.PetAbilities.ShowReminderList()
 		close:SetScript("OnClick", function() listFrame:Hide() end)
 		table.insert(UISpecialFrames, "HuntardPetReminderList") -- Esc closes it
 		listFrame:SetScript("OnShow", refreshList)
-		-- Closing without answering counts as "Remind Me" (snoozed 24h) for
+		-- Closing without answering counts as "Remind Me" in 24 hours for
 		-- the pet that's out, so the window doesn't pop up again on every
 		-- login or level. Pets that aren't out are left as they are. Read
 		-- fresh, not from the rows shown: another pet may be picked.
 		listFrame:SetScript("OnHide", function()
-			if levelBox then levelBox:Hide() end
+			if remindBox then remindBox:Hide() end
 			for _, row in ipairs(currentPetRows()) do
 				if row.pending then answer(row.key, row.rank, false) end
 			end
@@ -1360,7 +1443,7 @@ function H.PetAbilities.Debug()
 			add(string.format("%s (%s): unlockedRank=%d knownInActionBar=%s detectedRank=%s reminderState=%s",
 				ability.name, ability.method, unlockedRank,
 				tostring(knownNames[ability.name]), tostring(knownRanks[ability.name]),
-				reminderState and (reminderState.dismissed and "DISMISSED permanently" or "snoozed until " .. date("%c", reminderState.lastShown + 24 * 60 * 60)) or "none (never shown/responded to)"))
+				reminderState and (reminderState.dismissed and "DISMISSED permanently" or "snoozed until " .. date("%c", snoozeEnds(reminderState) or 0)) or "none (never shown/responded to)"))
 		end
 	else
 		add("No ability table sourced yet for family: " .. tostring(family))
