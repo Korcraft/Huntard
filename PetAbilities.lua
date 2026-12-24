@@ -593,12 +593,68 @@ local function abilityMethod(family, abilityName)
 	end
 end
 
+local function beastLine(b, also)
+	local levels = b.min == b.max and tostring(b.min) or (b.min .. "-" .. b.max)
+	local line = b.name .. (b.tag or "") .. " (" .. levels .. ") - " .. b.zone
+	if also then line = line .. " |cff80c0ff+ " .. also .. "|r" end
+	if b.note then line = line .. " |cffff6060(" .. b.note .. ")|r" end
+	return line
+end
+
+-- "N more beasts teach this rank" (the player's ask, 2026-12-24): tooltips
+-- can't be clicked, so a small button sits under the Info tooltip and opens a
+-- second tooltip beside it with every beast for that rank, closest first.
+-- Both go away when the Info tooltip closes or shows something else.
+local moreButton, allTip
+local function showMoreButton(owner, row, total, alsoFor)
+	if not moreButton then
+		moreButton = CreateFrame("Button", nil, UIParent, "UIPanelButtonTemplate")
+		moreButton:SetFrameStrata("TOOLTIP")
+		moreButton:SetSize(170, 22)
+		allTip = CreateFrame("GameTooltip", "HuntardAllBeastsTooltip", UIParent, "GameTooltipTemplate")
+		moreButton:SetScript("OnUpdate", function(self)
+			if not (GameTooltip:IsShown() and GameTooltip:IsOwned(self.owner)) then
+				self:Hide()
+				allTip:Hide()
+			end
+		end)
+		moreButton:SetScript("OnClick", function(self)
+			if allTip:IsShown() then allTip:Hide(); return end
+			local r = self.row
+			local beasts = H.PetBeasts.Closest(r.ability, r.rank, 99) or {}
+			allTip:SetOwner(self, "ANCHOR_NONE")
+			allTip:ClearAllPoints()
+			-- Beside the Info tooltip, on whichever side has room.
+			local right, screen = GameTooltip:GetRight(), UIParent:GetRight()
+			if right and screen and right + 380 > screen then
+				allTip:SetPoint("TOPRIGHT", GameTooltip, "TOPLEFT", -4, 0)
+			else
+				allTip:SetPoint("TOPLEFT", GameTooltip, "TOPRIGHT", 4, 0)
+			end
+			allTip:AddLine("All " .. #beasts .. " beasts teaching " .. r.ability .. " Rank " .. r.rank, 1, 1, 1)
+			for _, b in ipairs(beasts) do
+				allTip:AddLine(beastLine(b, self.alsoFor[b.name .. "|" .. b.zone]), 1, 0.82, 0)
+			end
+			allTip:AddLine("Closest first, common before rare. Source: Petopia Forever.", 0.6, 0.6, 0.6)
+			allTip:Show()
+		end)
+	end
+	allTip:Hide()
+	moreButton.owner, moreButton.row, moreButton.alsoFor = owner, row, alsoFor
+	moreButton:SetText("Show all " .. total .. " beasts")
+	moreButton:ClearAllPoints()
+	moreButton:SetPoint("TOP", GameTooltip, "BOTTOM", 0, -2)
+	moreButton:SetFrameLevel((GameTooltip:GetFrameLevel() or 1) + 5)
+	moreButton:Show()
+end
+
 -- The Info button's tooltip: where to learn that rank. Trainer abilities say
 -- so; tamed ones list the closest beasts that teach it (PetBeasts.lua, from
 -- Petopia Forever), closest and tameable first. Beasts that also teach
 -- another rank your pets need are listed above those, and tagged "+ Swipe 3".
 function showWhereToLearn(owner, row)
 	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+	local moreFor, moreTotal -- set when not every beast fits: shows the Show all button
 	local title = row.ability .. (row.rank and (" Rank " .. row.rank) or "")
 	GameTooltip:AddLine(title, 1, 1, 1)
 	if abilityMethod(row.family, row.ability) == METHOD_TRAINER then
@@ -633,11 +689,8 @@ function showWhereToLearn(owner, row)
 			GameTooltip:AddLine("One tame, more ranks: these also teach what your pets need:", 0.5, 0.75, 1, true)
 			for i = 1, math.min(4, #shared) do
 				local b = shared[i]
-				local levels = b.min == b.max and tostring(b.min) or (b.min .. "-" .. b.max)
-				local line = b.name .. (b.tag or "") .. " (" .. levels .. ") - " .. b.zone .. " |cff80c0ff+ " .. b.also .. "|r"
 				if b.rare or b.elite then anyTagged = true end
-				if b.note then line = line .. " |cffff6060(" .. b.note .. ")|r" end
-				GameTooltip:AddLine(line, 1, 0.82, 0)
+				GameTooltip:AddLine(beastLine(b, b.also), 1, 0.82, 0)
 			end
 			GameTooltip:AddLine(" ")
 		end
@@ -647,19 +700,12 @@ function showWhereToLearn(owner, row)
 		else
 			GameTooltip:AddLine("Tame one of these, learn it, then teach your pet (Beast Training):", nil, nil, nil, true)
 			for _, b in ipairs(beasts) do
-				local levels = b.min == b.max and tostring(b.min) or (b.min .. "-" .. b.max)
-				local line = b.name .. (b.tag or "") .. " (" .. levels .. ") - " .. b.zone
 				if b.rare or b.elite then anyTagged = true end
-				local also = alsoFor[b.name .. "|" .. b.zone]
-				if also then line = line .. " |cff80c0ff+ " .. also .. "|r" end
-				if b.note then
-					GameTooltip:AddLine(line .. " |cffff6060(" .. b.note .. ")|r", 1, 0.82, 0)
-				else
-					GameTooltip:AddLine(line, 1, 0.82, 0)
-				end
+				GameTooltip:AddLine(beastLine(b, alsoFor[b.name .. "|" .. b.zone]), 1, 0.82, 0)
 			end
 			if total > #beasts then
-				GameTooltip:AddLine((total - #beasts) .. " more beasts teach this rank.", 0.6, 0.6, 0.6)
+				GameTooltip:AddLine((total - #beasts) .. " more beasts teach this rank: click Show all below.", 0.6, 0.6, 0.6)
+				moreFor, moreTotal = alsoFor, total
 			end
 			-- Zones where this rank AND others can be tamed, by different beasts.
 			local zoneLines = 0
@@ -696,6 +742,12 @@ function showWhereToLearn(owner, row)
 		end
 	end
 	GameTooltip:Show()
+	if moreTotal then
+		showMoreButton(owner, row, moreTotal, moreFor)
+	elseif moreButton then
+		moreButton:Hide()
+		allTip:Hide()
+	end
 end
 
 local function undo(key, row)
