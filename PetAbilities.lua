@@ -280,12 +280,11 @@ local LIST_W = 800
 -- Checks your current pet first: a reminder it no longer needs (you've
 -- trained it since) is dropped, and each one it still needs gets the rank
 -- that's available now.
-local function syncWithPet()
+local function syncWithPet(knownNames, knownRanks)
 	local family = UnitCreatureFamily("pet")
 	local petLevel = UnitLevel("pet")
 	local abilities = family and FAMILY_ABILITIES[family]
 	if not (abilities and petLevel and petLevel > 0) then return end
-	local knownNames, knownRanks = scanPetActionBar()
 	local state = dbState()
 	for _, ability in ipairs(abilities) do
 		local key = popupKey(family, ability.name)
@@ -334,6 +333,22 @@ local function petKey(name, family) return name .. "|" .. family end
 local abandoned = {} -- pets abandoned this session, never saved again
 local lastPetKey
 
+-- Ranks only go up: a higher rank in the pet's saved copy (from the "your
+-- pet has learned" message, or Beast Training showing the rank as already
+-- known) beats a lower one read live, since the spellbook and pet bar can lag
+-- behind or show an old rank (the player was asked to teach ranks the pet
+-- already had, 2026-12-26).
+local function mergeSaved(key, knownNames, knownRanks)
+	local old = key and roster()[key]
+	if not (old and old.ranks) then return end
+	for name, r in pairs(old.ranks) do
+		if (knownNames[name] or (old.known and old.known[name])) and (not knownRanks[name] or knownRanks[name] < r) then
+			knownNames[name] = true
+			knownRanks[name] = r
+		end
+	end
+end
+
 local function rememberPet()
 	if InCombatLockdown() then return end
 	local family, level, name = UnitCreatureFamily("pet"), UnitLevel("pet"), UnitName("pet")
@@ -345,12 +360,7 @@ local function rememberPet()
 	lastPetKey = key
 	-- Ranks only go up: keep a higher one already saved (e.g. from the "your
 	-- pet has learned" message) when the spellbook hasn't caught up yet.
-	local old = roster()[key]
-	if old and old.ranks then
-		for name, r in pairs(old.ranks) do
-			if knownNames[name] and (not knownRanks[name] or knownRanks[name] < r) then knownRanks[name] = r end
-		end
-	end
+	mergeSaved(key, knownNames, knownRanks)
 	roster()[key] = {
 		name = name, family = family, level = level,
 		known = knownNames, ranks = knownRanks, seen = time(),
@@ -431,14 +441,17 @@ local function abilityRows(family, petLevel, knownNames, knownRanks, isCurrent, 
 	return rows
 end
 
--- What the pet that's out is missing right now (live, not the saved copy).
+-- What the pet that's out is missing right now: read live, plus any higher
+-- rank its saved copy has (see mergeSaved).
 local function currentPetRows()
 	local family, petLevel = UnitCreatureFamily("pet"), UnitLevel("pet")
 	if not (family and petLevel and petLevel > 0 and FAMILY_ABILITIES[family]) then return {} end
-	syncWithPet()
 	local knownNames, knownRanks = scanPetActionBar()
 	local petName = UnitName("pet")
-	return abilityRows(family, petLevel, knownNames, knownRanks, true, petName and petKey(petName, family))
+	local key = petName and petKey(petName, family)
+	mergeSaved(key, knownNames, knownRanks)
+	syncWithPet(knownNames, knownRanks)
+	return abilityRows(family, petLevel, knownNames, knownRanks, true, key)
 end
 
 local function addPetSection(entries, heading, family, rows, forgetKey, petName)
@@ -1125,11 +1138,12 @@ local function trainerLines()
 	local okN, count = pcall(GetNumTrainerServices)
 	if not okN or type(count) ~= "number" then return out end
 	for i = 1, count do
-		local okI, name, sub = pcall(GetTrainerServiceInfo, i)
+		local okI, name, sub, kind = pcall(GetTrainerServiceInfo, i)
 		local line = { how = "service info" }
 		if okI and type(name) == "string" and not isSecret(name) then
 			line.name, line.rank = name, rankFromText(sub)
 		end
+		if okI and type(kind) == "string" and not isSecret(kind) then line.kind = kind end
 		if not line.rank and C_TooltipInfo and C_TooltipInfo.GetTrainerService then
 			local okT, data = pcall(C_TooltipInfo.GetTrainerService, i)
 			if okT and type(data) == "table" and data.id then
@@ -1187,6 +1201,36 @@ local function notePetLearned(name, rank)
 	if rank and (not saved.ranks[name] or rank > saved.ranks[name]) then saved.ranks[name] = rank end
 	saved.seen = time()
 	return true
+end
+
+-- Beast Training greys out ("used") the ranks the pet that's out already
+-- has. Those go into its saved copy, so the list stops asking for them even
+-- when its spellbook shows an older rank. Only trusted when some lines are
+-- not "used" (if every line were, "used" would mean something else).
+local function readPetKnownInTrainer()
+	if not (UnitExists("pet") and isBeastTraining()) then return end
+	local used, other = {}, 0
+	for _, line in ipairs(trainerLines()) do
+		if line.kind == "used" then
+			if line.name and line.rank and TAMED_ABILITY[line.name] then used[#used + 1] = line end
+		elseif line.kind then
+			other = other + 1
+		end
+	end
+	if other == 0 then return end
+	local changed = {}
+	for _, line in ipairs(used) do
+		local family, petName = UnitCreatureFamily("pet"), UnitName("pet")
+		local saved = family and petName and roster()[petKey(petName, family)]
+		local had = saved and saved.ranks and saved.ranks[line.name]
+		if not (had and had >= line.rank) and notePetLearned(line.name, line.rank) then
+			changed[#changed + 1] = line.name .. " " .. line.rank
+		end
+	end
+	if #changed > 0 then
+		logLearn("Beast Training: pet already has " .. table.concat(changed, ", "))
+		afterLearned()
+	end
 end
 
 local function onSystemMessage(msg)
@@ -1277,6 +1321,7 @@ function H.PetAbilities.Init()
 			pcall(onSystemMessage, msg)
 		else
 			pcall(readBeastTraining)
+			pcall(readPetKnownInTrainer)
 		end
 	end)
 
@@ -1486,8 +1531,49 @@ function H.PetAbilities.Debug()
 	end
 
 	add("")
+	add("-- Pet spellbook --")
+	local okB, err = pcall(function()
+		local count
+		if C_SpellBook and C_SpellBook.HasPetSpells then count = C_SpellBook.HasPetSpells()
+		elseif _G.HasPetSpells then count = _G.HasPetSpells() end
+		add("spell count: " .. tostring(count))
+		for i = 1, (type(count) == "number" and count or 0) do
+			local n, sub
+			if C_SpellBook and C_SpellBook.GetSpellBookItemName and Enum and Enum.SpellBookSpellBank then
+				n, sub = C_SpellBook.GetSpellBookItemName(i, Enum.SpellBookSpellBank.Pet)
+			elseif _G.GetSpellBookItemName then
+				n, sub = _G.GetSpellBookItemName(i, BOOKTYPE_PET or "pet")
+			end
+			add(string.format("  %d: %s | %s", i, isSecret(n) and "SECRET" or tostring(n), isSecret(sub) and "SECRET" or tostring(sub)))
+		end
+	end)
+	if not okB then add("error: " .. tostring(err)) end
+
+	add("")
+	local petName = UnitName("pet")
+	local key = family and petName and petKey(petName, family)
+	local saved = key and roster()[key]
+	add("-- Saved copy (" .. tostring(key) .. ") --")
+	if saved and saved.ranks then
+		for name, r in pairs(saved.ranks) do add("  " .. name .. " rank " .. tostring(r)) end
+	else
+		add("  none")
+	end
+	local mergedNames, mergedRanks = {}, {}
+	for k, v in pairs(knownNames) do mergedNames[k] = v end
+	for k, v in pairs(knownRanks) do mergedRanks[k] = v end
+	mergeSaved(key, mergedNames, mergedRanks)
+
+	add("")
 	local abilities = FAMILY_ABILITIES[family or ""]
 	if abilities then
+		add("-- What the list uses (live + saved, highest rank) --")
+		for _, ability in ipairs(abilities) do
+			local need = petLevel and rankNeeded(ability, petLevel, mergedNames, mergedRanks)
+			add(string.format("  %s: has=%s rank=%s -> %s", ability.name, tostring(mergedNames[ability.name]),
+				tostring(mergedRanks[ability.name]), need and ("asks for rank " .. need) or "nothing to ask"))
+		end
+		add("")
 		add("-- Comparison against known table for family " .. family .. " --")
 		for _, ability in ipairs(abilities) do
 			local unlockedRank = petLevel and highestUnlockedRank(ability, petLevel) or 0
