@@ -447,9 +447,11 @@ local function cvarIsOn(name)
 end
 
 -- Switches hidden nameplates on (want = true) or puts the player's own
--- values back. Out of combat only: the game refuses nameplate changes in a fight.
-local function applyPlates(want)
-	if inCombat() then pendingPlates = want; return end
+-- values back. Normally out of combat only (done when the fight ends); now
+-- (true) tries it mid-fight anyway: pressing V mid-fight stopped the trap
+-- countdown (2026-12-28), and whether the game takes it is checked after.
+local function applyPlates(want, now)
+	if inCombat() and not now then pendingPlates = want; return end
 	pendingPlates = nil
 	local saved = cfg().savedPlateCVars
 	if want then
@@ -475,12 +477,19 @@ local function applyPlates(want)
 		ownChangeAt = GetTime()
 		setPlateClickThrough(true)
 	elseif saved then
+		local took = true
 		for name in pairs(PLATE_CVARS) do
-			if saved[name] ~= nil then setOwn(name, saved[name]) end
+			if saved[name] ~= nil then
+				setOwn(name, saved[name])
+				local ok, v = pcall(getCVar, name)
+				if not ok or tostring(v) ~= tostring(saved[name]) then took = false end
+			end
 		end
 		ownChangeAt = GetTime()
 		setPlateClickThrough(saved.clickThrough)
-		cfg().savedPlateCVars = nil
+		-- Your own values are only forgotten once they're really back (the game
+		-- can refuse mid-fight; the retry after the fight puts them back then).
+		if took then cfg().savedPlateCVars = nil end
 	end
 end
 
@@ -491,19 +500,41 @@ function F.SetHiddenPlates(on)
 	applyPlates(platesWanted())
 end
 
+-- Mid-fight the switch is changed straight away, not when the fight ends:
+-- with enemy plates off the countdown loses every mob that isn't your target
+-- or focus. If the game won't let an addon do that mid-fight, it says so once
+-- and catches up when the fight ends.
+local warnedBlocked = false
+local pendingRetry -- run when the fight ends, if the game refused mid-fight
+local function checkPlatesTook(retry)
+	if cvarIsOn("nameplateShowEnemies") then return end
+	pendingRetry = retry
+	if not warnedBlocked then
+		warnedBlocked = true
+		print("|cff33ff99Huntard|r the game won't let Huntard switch enemy nameplates back on mid-fight, so the "
+			.. "Freezing Trap countdown only follows your target and focus until the fight ends.")
+	end
+end
+
 -- CVAR_UPDATE: you changed the enemy nameplate switch (not Huntard).
 local function onPlateSwitch()
 	if GetTime() - ownChangeAt < 1 or not platesWanted() then return end
+	local fight = inCombat()
 	if cfg().savedPlateCVars then
 		-- Hidden, and you touched the switch: you want to see them. Your own
 		-- look comes back, and they stay on.
-		applyPlates(false)
-		setOwn("nameplateShowEnemies", "1")
+		local function show()
+			applyPlates(false, true)
+			setOwn("nameplateShowEnemies", "1")
+		end
+		show()
+		if fight then checkPlatesTook(show) end
 		print("|cff33ff99Huntard|r enemy nameplates are showing now -- Huntard uses them as they are. "
 			.. "Turn them off again and Huntard goes back to keeping them hidden for the Freezing Trap countdown.")
 	elseif not cvarIsOn("nameplateShowEnemies") then
 		-- You switched yours off: hide them instead, so the trap countdown still sees every mob.
-		applyPlates(true)
+		applyPlates(true, true)
+		if fight then checkPlatesTook(function() applyPlates(true, true) end) end
 		print("|cff33ff99Huntard|r enemy nameplates off -- Huntard keeps them hidden so the Freezing Trap "
 			.. "countdown still sees every mob. Press V to show them again.")
 	end
@@ -689,6 +720,11 @@ function F.Init()
 			if pendingSetup then F.Setup() end
 			if pendingApply then pendingApply = false; applyAll() end
 			if pendingPlates ~= nil then applyPlates(pendingPlates) end
+			if pendingRetry then
+				local retry = pendingRetry
+				pendingRetry = nil
+				retry()
+			end
 		elseif event == "CVAR_UPDATE" then
 			if type(unit) == "string" and not (_G.issecretvalue and _G.issecretvalue(unit))
 				and unit:lower() == "nameplateshowenemies" then
