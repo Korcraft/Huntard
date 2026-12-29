@@ -108,7 +108,7 @@ function H.AmmoAlert.SetThresholds(thresholds)
 	H.db.ammoAlert.thresholds = thresholds
 end
 
-local function checkThresholds(pct)
+local function checkThresholds(pct, count)
 	if lastPct == nil then
 		lastPct = pct
 		return
@@ -117,7 +117,11 @@ local function checkThresholds(pct)
 		local crossed = false
 		for _, threshold in ipairs(H.db.ammoAlert.thresholds) do
 			if lastPct > threshold and pct <= threshold then
-				UIErrorsFrame:AddMessage(string.format("Ammo at %d%%", threshold), 1.0, 0.5, 0.1)
+				local msg = string.format("Ammo at %d%%", threshold)
+				UIErrorsFrame:AddMessage(msg, 1.0, 0.5, 0.1)
+				-- In the chat window too, so it's still there to read after the
+				-- warning fades (the player's ask, 2026-12-28).
+				print("|cff33ff99Huntard|r |cffff8019" .. msg .. (count and (" (" .. count .. " left)") or "") .. "|r")
 				crossed = true
 			end
 		end
@@ -131,9 +135,9 @@ local function checkThresholds(pct)
 end
 
 local function update()
-	local _, _, pct = readAmmo()
+	local count, _, pct = readAmmo()
 	if not pct then return end
-	checkThresholds(pct)
+	checkThresholds(pct, count)
 end
 
 function H.AmmoAlert.Init()
