@@ -43,6 +43,7 @@ local GAP = 10 -- pixels between adjacent icons at scale 1.0
 local PROVIDERS = {
 	function() return H.AlertIcon and H.AlertIcon.GetStingStatus and H.AlertIcon.GetStingStatus() end,
 	function() return H.AlertIcon and H.AlertIcon.GetAspectStatus and H.AlertIcon.GetAspectStatus() end,
+	function() return H.AspectAlert and H.AspectAlert.GetTrueshotStatus and H.AspectAlert.GetTrueshotStatus() end,
 	function() return H.PetHealth and H.PetHealth.GetHappinessStatus and H.PetHealth.GetHappinessStatus() end,
 	function() return H.PetHealth and H.PetHealth.GetDisplayStatus and H.PetHealth.GetDisplayStatus() end,
 	function() return H.HawkCounter and H.HawkCounter.GetStatus and H.HawkCounter.GetStatus() end,

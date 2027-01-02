@@ -7,7 +7,7 @@
 local H = Huntard
 H.Settings = H.Settings or {}
 
-local WIDTH, HEIGHT = 420, 1032
+local WIDTH, HEIGHT = 420, 1060
 local PAD = 20
 local SYNC_INTERVAL = 0.5
 
@@ -263,32 +263,35 @@ local function buildContent(page)
 	makeCheckbox(page, -620, "Aspect alert only in combat",
 		function() return H.db.aspectAlertRequireCombat end,
 		function(checked) H.db.aspectAlertRequireCombat = checked end)
+	makeCheckbox(page, -648, "Trueshot Aura reminder (when it's not on you)",
+		function() return H.db.trueshotAlert ~= false end,
+		function(checked) H.db.trueshotAlert = checked end)
 
 	local function describeSeconds(s) return s .. (s == 1 and " second" or " seconds") end
 
-	makeHeader(page, -656, "Stings (Serpent, Viper, Scorpid)")
-	makeSlider(page, -678, "Count down the last", 1, 10,
+	makeHeader(page, -684, "Stings (Serpent, Viper, Scorpid)")
+	makeSlider(page, -706, "Count down the last", 1, 10,
 		H.SerpentSting.GetWindow, H.SerpentSting.SetWindow, describeSeconds)
 
-	makeHeader(page, -724, "Freezing Trap")
-	makeCheckbox(page, -744, "Countdown before a freeze ends",
+	makeHeader(page, -752, "Freezing Trap")
+	makeCheckbox(page, -772, "Countdown before a freeze ends",
 		function() return H.db.freezeTimer.enabled end,
 		function(checked) H.FreezeTimer.SetEnabled(checked) end)
 	-- The last step is the whole freeze, however long your rank lasts.
-	makeSlider(page, -774, "Count down", 1, H.FreezeTimer.WHOLE,
+	makeSlider(page, -802, "Count down", 1, H.FreezeTimer.WHOLE,
 		H.FreezeTimer.GetWindow, H.FreezeTimer.SetWindow,
 		function(s)
 			if s >= H.FreezeTimer.WHOLE then return "the whole freeze" end
 			return "the last " .. describeSeconds(s)
 		end)
 
-	makeHeader(page, -822, "Growl in Dungeons")
-	makeCheckbox(page, -842, "Growl alert when entering and leaving dungeons",
+	makeHeader(page, -850, "Growl in Dungeons")
+	makeCheckbox(page, -870, "Growl alert when entering and leaving dungeons",
 		function() return H.db.growl.enabled end,
 		function(checked) H.db.growl.enabled = checked end)
 
-	makeHeader(page, -872, "Layout")
-	makeCheckbox(page, -894, "Lock positions",
+	makeHeader(page, -900, "Layout")
+	makeCheckbox(page, -922, "Lock positions",
 		function() return H.db.locked end,
 		function(checked)
 			H.db.locked = checked
@@ -297,27 +300,27 @@ local function buildContent(page)
 
 	local reset = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
 	reset:SetSize(130, 22)
-	reset:SetPoint("TOPRIGHT", -PAD, -895)
+	reset:SetPoint("TOPRIGHT", -PAD, -923)
 	reset:SetText("Reset Positions")
 	reset:SetScript("OnClick", H.ResetPositions)
 
 	-- The bottom row's fixed slots (alerts only the game can see), left to
 	-- right. Each slot opens a small menu of the three alerts.
 	local rowLabel = page:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	rowLabel:SetPoint("TOPLEFT", PAD, -930)
+	rowLabel:SetPoint("TOPLEFT", PAD, -958)
 	rowLabel:SetText("Bottom row (alerts only the game can see)")
 	local gap = 6
 	local buttonWidth = (WIDTH - PAD * 2 - gap * 2) / 3
 	for i, side in ipairs({ "Left", "Middle", "Right" }) do
 		local x = PAD + (i - 1) * (buttonWidth + gap)
 		local sideLabel = page:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		sideLabel:SetPoint("TOPLEFT", x, -952)
+		sideLabel:SetPoint("TOPLEFT", x, -980)
 		sideLabel:SetWidth(buttonWidth)
 		sideLabel:SetJustifyH("CENTER")
 		sideLabel:SetText(side)
 		local button = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
 		button:SetSize(buttonWidth, 22)
-		button:SetPoint("TOPLEFT", x, -968)
+		button:SetPoint("TOPLEFT", x, -996)
 		button:SetScript("OnClick", function(self) togglePickMenu(self, i) end)
 		table.insert(syncers, function()
 			local key = H.AlertCluster.GetBottomOrder()[i]

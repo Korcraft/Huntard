@@ -26,6 +26,7 @@ local DEFAULTS = {
 	ammoMemory = {}, -- [player GUID] = { arrow = itemID, bullet = itemID, lastKind = "arrow"|"bullet" }
 	aspectAlert = { preferredAspect = nil },
 	aspectAlertRequireCombat = false,
+	trueshotAlert = true, -- Trueshot Aura reminder (AspectAlert.lua)
 	petAbilities = {},
 	freezeTimer = { enabled = true, anySource = false, hiddenPlates = true, window = 11 }, -- 11 = the whole freeze
 	serpentSting = { window = 3 },
@@ -193,6 +194,8 @@ local function printHelp()
 	print("  /huntard reset        - reset both back to their default position/size")
 	print("  /huntard combatonly   - toggle: aspect alert only while actually in combat (currently "
 		.. (H.db and H.db.aspectAlertRequireCombat and "ON" or "off") .. ")")
+	print("  /huntard trueshot     - toggle: Trueshot Aura reminder when it's not on you (currently "
+		.. (H.db and H.db.trueshotAlert == false and "off" or "ON") .. ")")
 	print("  /huntard preferaspect hawk|cheetah|pack|wild|fox|beast|eagle|monkey|any - (OFF for now: any combat aspect counts) only that exact aspect clears the warning (saved: "
 		.. (H.db and H.db.aspectAlert and H.db.aspectAlert.preferredAspect or "any") .. ")")
 	print("  /huntard debug        - print live melee/ranged range-check values against your current target")
@@ -264,6 +267,9 @@ SlashCmdList.HUNTARD = function(msg)
 	elseif msg == "combatonly" then
 		H.db.aspectAlertRequireCombat = not H.db.aspectAlertRequireCombat
 		print("|cff33ff99Huntard|r aspect alert combat-only: " .. (H.db.aspectAlertRequireCombat and "ON" or "off"))
+	elseif msg == "trueshot" then
+		H.db.trueshotAlert = H.db.trueshotAlert == false
+		print("|cff33ff99Huntard|r Trueshot Aura reminder: " .. (H.db.trueshotAlert and "ON" or "off"))
 	elseif msg:match("^preferaspect%s+%S+$") then
 		local input = msg:match("^preferaspect%s+(%S+)$")
 		local resolved = H.AspectAlert.SetPreferredAspect(input)

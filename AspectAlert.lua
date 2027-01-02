@@ -679,3 +679,90 @@ function H.AspectAlert.DebugBuffFrame()
 
 	H.ShowCopyableText("Huntard buff frame debug", table.concat(lines, "\n"))
 end
+
+-- ---------------------------------------------------------------------------
+-- TRUESHOT AURA (2027-01-01): a Trueshot Aura icon with a red slash in the
+-- alert row whenever you know the spell and the buff isn't on you (it lasts
+-- 30 minutes and dying drops it). Same trust rules as the aspect above:
+--  - a positive read of the buff is trusted anywhere (and gives its real
+--    expiry time)
+--  - a negative read only in the open world out of combat (in combat and in
+--    instances the game can say "not there" while it is)
+--  - a cast is trusted anywhere: up for 30 minutes from then
+--  - dying clears it
+-- Otherwise the last known expiry decides. That expiry is saved per
+-- character in wall-clock time, so a /reload inside a dungeon (where buffs
+-- can't be read back) doesn't raise a false alert.
+-- Known gap, same as aspects: a buff you right-click off mid-fight isn't
+-- seen until you're out of combat in the open world.
+-- ---------------------------------------------------------------------------
+local TRUESHOT = "Trueshot Aura"
+local TRUESHOT_SECONDS = 30 * 60
+local trueshotUntil = nil -- time() when it runs out, as far as we know
+
+local function saveTrueshot()
+	local key = characterKey()
+	if not key or not H.db then return end
+	H.db.trueshotUntil = H.db.trueshotUntil or {}
+	H.db.trueshotUntil[key] = trueshotUntil
+end
+
+local function knowsTrueshot()
+	local _, _, _, spellId = getSpellInfoCompat(TRUESHOT)
+	return spellId and isSpellKnownCompat(spellId) or false
+end
+
+-- true (seen on you), false (not there), or nil (couldn't read).
+local function readTrueshot()
+	if not (C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName) then return nil end
+	local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", TRUESHOT, "HELPFUL")
+	if not ok or not isReadable(aura) then return nil end
+	if not aura then return false end
+	local exp = aura.expirationTime
+	if isFiniteNumber(exp) and exp > 0 then
+		local untilNow = time() + math.max(0, exp - GetTime())
+		if not trueshotUntil or math.abs(untilNow - trueshotUntil) > 2 then
+			trueshotUntil = untilNow
+			saveTrueshot()
+		end
+	elseif not trueshotUntil or trueshotUntil < time() then
+		trueshotUntil = time() + TRUESHOT_SECONDS
+		saveTrueshot()
+	end
+	return true
+end
+
+-- { texture = icon, slash = true } while it's missing, else nil.
+function H.AspectAlert.GetTrueshotStatus()
+	if H.db.trueshotAlert == false then return nil end
+	if UnitIsDeadOrGhost("player") or UnitOnTaxi("player") then return nil end
+	if not knowsTrueshot() then return nil end
+	local seen = readTrueshot()
+	if seen then return nil end
+	if seen == false and negativeReadsTrusted() then
+		if trueshotUntil then trueshotUntil = nil; saveTrueshot() end
+	elseif trueshotUntil and time() < trueshotUntil then
+		return nil
+	end
+	return { texture = iconFor(TRUESHOT), slash = true }
+end
+
+local baseAspectInit = H.AspectAlert.Init
+function H.AspectAlert.Init()
+	baseAspectInit()
+	local key = characterKey()
+	local saved = key and H.db.trueshotUntil and H.db.trueshotUntil[key]
+	if type(saved) == "number" and saved > time() then trueshotUntil = saved end
+	local watch = CreateFrame("Frame")
+	watch:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+	watch:RegisterEvent("PLAYER_DEAD")
+	watch:SetScript("OnEvent", function(_, event, _, _, spellId)
+		if event == "PLAYER_DEAD" then
+			trueshotUntil = nil
+			saveTrueshot()
+		elseif getSpellInfoCompat(spellId) == TRUESHOT then
+			trueshotUntil = time() + TRUESHOT_SECONDS
+			saveTrueshot()
+		end
+	end)
+end
