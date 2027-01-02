@@ -192,7 +192,7 @@ local function printHelp()
 	print("  /huntard lock         - lock the status text and the alert icon cluster in place")
 	print("  /huntard unlock       - unlock them so you can drag (click+drag) and resize (mouse wheel) them")
 	print("  /huntard reset        - reset both back to their default position/size")
-	print("  /huntard combatonly   - toggle: aspect alert only while actually in combat (currently "
+	print("  /huntard combatonly   - toggle: aspect + Trueshot alerts only while actually in combat (currently "
 		.. (H.db and H.db.aspectAlertRequireCombat and "ON" or "off") .. ")")
 	print("  /huntard trueshot     - toggle: Trueshot Aura reminder when it's not on you (currently "
 		.. (H.db and H.db.trueshotAlert == false and "off" or "ON") .. ")")
@@ -266,7 +266,7 @@ SlashCmdList.HUNTARD = function(msg)
 		H.ResetPositions()
 	elseif msg == "combatonly" then
 		H.db.aspectAlertRequireCombat = not H.db.aspectAlertRequireCombat
-		print("|cff33ff99Huntard|r aspect alert combat-only: " .. (H.db.aspectAlertRequireCombat and "ON" or "off"))
+		print("|cff33ff99Huntard|r aspect + Trueshot alerts combat-only: " .. (H.db.aspectAlertRequireCombat and "ON" or "off"))
 	elseif msg == "trueshot" then
 		H.db.trueshotAlert = H.db.trueshotAlert == false
 		print("|cff33ff99Huntard|r Trueshot Aura reminder: " .. (H.db.trueshotAlert and "ON" or "off"))

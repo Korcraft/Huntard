@@ -260,7 +260,7 @@ local function buildContent(page)
 
 	makeHeader(page, -518, "Preferred Aspect (off for now: any combat aspect counts)")
 	makeAspectButtons(page, -540)
-	makeCheckbox(page, -620, "Aspect alert only in combat",
+	makeCheckbox(page, -620, "Aspect + Trueshot alerts only in combat",
 		function() return H.db.aspectAlertRequireCombat end,
 		function(checked) H.db.aspectAlertRequireCombat = checked end)
 	makeCheckbox(page, -648, "Trueshot Aura reminder (when it's not on you)",

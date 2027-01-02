@@ -736,6 +736,12 @@ end
 function H.AspectAlert.GetTrueshotStatus()
 	if H.db.trueshotAlert == false then return nil end
 	if UnitIsDeadOrGhost("player") or UnitOnTaxi("player") then return nil end
+	-- Same gate as the aspect alert (the player's call: only useful in a
+	-- fight, not while banking in town): a live attackable target, and in
+	-- combat too if "Aspect alert only in combat" is on. The expiry is still
+	-- tracked the whole time, so the answer is right the moment it shows.
+	if not H.Range.HasFightableTarget() then return nil end
+	if H.db.aspectAlertRequireCombat and not UnitAffectingCombat("player") then return nil end
 	if not knowsTrueshot() then return nil end
 	local seen = readTrueshot()
 	if seen then return nil end
