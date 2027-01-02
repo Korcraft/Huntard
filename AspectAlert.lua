@@ -693,12 +693,19 @@ end
 -- Otherwise the last known expiry decides. That expiry is saved per
 -- character in wall-clock time, so a /reload inside a dungeon (where buffs
 -- can't be read back) doesn't raise a false alert.
+-- The last 10 seconds show the icon (no slash) with a countdown, anywhere,
+-- target or not (1.14.0); after that the slashed reminder follows the gate.
 -- Known gap, same as aspects: a buff you right-click off mid-fight isn't
 -- seen until you're out of combat in the open world.
 -- ---------------------------------------------------------------------------
 local TRUESHOT = "Trueshot Aura"
 local TRUESHOT_SECONDS = 30 * 60
 local trueshotUntil = nil -- time() when it runs out, as far as we know
+-- The same moment in GetTime() seconds, for a smooth countdown (time() only
+-- has whole seconds). Set wherever trueshotUntil is.
+local trueshotEnd = nil
+local trueshotGuessed = false -- true when the expiry is only a 30-minute guess
+local WARN_SECONDS = 10 -- the last seconds get a countdown, whatever you're doing
 
 local function saveTrueshot()
 	local key = characterKey()
@@ -720,6 +727,7 @@ local function readTrueshot()
 	if not aura then return false end
 	local exp = aura.expirationTime
 	if isFiniteNumber(exp) and exp > 0 then
+		trueshotEnd, trueshotGuessed = exp, false
 		local untilNow = time() + math.max(0, exp - GetTime())
 		if not trueshotUntil or math.abs(untilNow - trueshotUntil) > 2 then
 			trueshotUntil = untilNow
@@ -727,16 +735,40 @@ local function readTrueshot()
 		end
 	elseif not trueshotUntil or trueshotUntil < time() then
 		trueshotUntil = time() + TRUESHOT_SECONDS
+		trueshotEnd, trueshotGuessed = GetTime() + TRUESHOT_SECONDS, true
 		saveTrueshot()
 	end
 	return true
 end
 
+-- The last WARN_SECONDS before it runs out: the icon (no slash) with a
+-- countdown and swipe, in or out of combat, with or without a target (the
+-- player's call, 2027-01-02). Only from a real expiry (a cast or the buff's
+-- own timer), never from the 30-minute guess.
+local function trueshotCountdown()
+	if not trueshotEnd or trueshotGuessed then return nil end
+	local seen = readTrueshot()
+	if seen == false and negativeReadsTrusted() then
+		trueshotUntil, trueshotEnd = nil, nil
+		saveTrueshot()
+		return nil
+	end
+	if not trueshotEnd or trueshotGuessed then return nil end
+	local left = trueshotEnd - GetTime()
+	if left <= 0 or left > WARN_SECONDS then return nil end
+	return { texture = iconFor(TRUESHOT), countdown = left, cooldownWindow = WARN_SECONDS }
+end
+
 -- { texture = icon, slash = true } while it's missing, else nil.
 function H.AspectAlert.GetTrueshotStatus()
 	if H.db.trueshotAlert == false then return nil end
-	if UnitIsDeadOrGhost("player") or UnitOnTaxi("player") then return nil end
-	-- Same gate as the aspect alert (the player's call: only useful in a
+	if UnitIsDeadOrGhost("player") then return nil end
+	if knowsTrueshot() then
+		local warn = trueshotCountdown()
+		if warn then return warn end
+	end
+	if UnitOnTaxi("player") then return nil end
+	-- After the countdown: same gate as the aspect alert (the player's call: only useful in a
 	-- fight, not while banking in town): a live attackable target, and in
 	-- combat too if "Aspect alert only in combat" is on. The expiry is still
 	-- tracked the whole time, so the answer is right the moment it shows.
@@ -746,7 +778,7 @@ function H.AspectAlert.GetTrueshotStatus()
 	local seen = readTrueshot()
 	if seen then return nil end
 	if seen == false and negativeReadsTrusted() then
-		if trueshotUntil then trueshotUntil = nil; saveTrueshot() end
+		if trueshotUntil then trueshotUntil, trueshotEnd = nil, nil; saveTrueshot() end
 	elseif trueshotUntil and time() < trueshotUntil then
 		return nil
 	end
@@ -758,16 +790,20 @@ function H.AspectAlert.Init()
 	baseAspectInit()
 	local key = characterKey()
 	local saved = key and H.db.trueshotUntil and H.db.trueshotUntil[key]
-	if type(saved) == "number" and saved > time() then trueshotUntil = saved end
+	if type(saved) == "number" and saved > time() then
+		trueshotUntil = saved
+		trueshotEnd = GetTime() + (saved - time()) -- within a second after a /reload
+	end
 	local watch = CreateFrame("Frame")
 	watch:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 	watch:RegisterEvent("PLAYER_DEAD")
 	watch:SetScript("OnEvent", function(_, event, _, _, spellId)
 		if event == "PLAYER_DEAD" then
-			trueshotUntil = nil
+			trueshotUntil, trueshotEnd = nil, nil
 			saveTrueshot()
 		elseif getSpellInfoCompat(spellId) == TRUESHOT then
 			trueshotUntil = time() + TRUESHOT_SECONDS
+			trueshotEnd, trueshotGuessed = GetTime() + TRUESHOT_SECONDS, false
 			saveTrueshot()
 		end
 	end)
